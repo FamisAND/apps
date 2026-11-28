@@ -40,7 +40,8 @@ const server=http.createServer((req,res)=>{
       let baseline;
       if(label==='desktop'&&fs.existsSync(baselineFile)){
         const old=await context.newPage();
-        old.on('pageerror',e=>errors.push('baseline: '+e.message));
+        // The archived HTML predates the relocated date control, while this
+        // local server shares current JS assets with the page under test.
         await old.goto('http://127.0.0.1:'+server.address().port+'/__baseline_options.html',{waitUntil:'domcontentloaded',timeout:60000});
         await old.waitForTimeout(700);
         baseline=await old.evaluate(()=>({operations:HIST.map(computeEntry).map(e=>[e.id,e.idOp,e.totalNeto,e.comi,e.pCredito,e.pCierre,e.maxRisk]),snaps:JSON.stringify(SNAPS),active:JSON.stringify(ACTIVAS)}));
@@ -75,11 +76,68 @@ const server=http.createServer((req,res)=>{
         });
         assert.ok(layout.every(c=>c.alertInside),label+': compact warning must stay inside its card');
         assert.ok(layout.every((c,i)=>i===0||c.top>=layout[i-1].bottom-1),label+': compact cards must not overlap');
-        await page.evaluate(()=>toggleActivasCompact());
-        await page.screenshot({path:path.join(output,`${label}-activas-full.png`),fullPage:false});
-        await page.evaluate(()=>toggleActivasCompact());
+        const groupCount=await page.locator('#activasGrid .act-group').count();
+        assert.ok(groupCount>=3,label+': ticker groups render');
+        const selectedBefore=await page.locator('#actDetailPanel').innerText();
+        await page.locator('#activasGrid .act-group-toggle').first().click();
+        assert.equal(await page.locator('#activasGrid .act-group-items').first().isVisible(),false,label+': group folds');
+        assert.equal(await page.locator('#actDetailPanel').innerText(),selectedBefore,label+': selected detail survives group fold');
+        await page.screenshot({path:path.join(output,`${label}-activas-folded.png`),fullPage:false});
+        await page.evaluate(()=>setAllActGroups(false));
+        await page.evaluate(()=>setAllActGroups(true));
+        assert.equal(await page.locator('#activasGrid .act-group-items:visible').count(),0,label+': collapse all');
+        await page.evaluate(()=>setAllActGroups(false));
+        assert.equal(await page.locator('#activasGrid .act-group-items:visible').count(),groupCount,label+': expand all');
       }
       if(label==='desktop'){
+        const originals=await page.evaluate(()=>{
+          const saved=JSON.stringify(ACTIVAS);
+          for(let i=0;i<25;i++)ACTIVAS.push({...ACTIVAS[0],id:9000+i,idOp:String(9000+i),activo:'TEST'+(i%5),priceCurrent:i%4?1:null});
+          activasSave();renderActivas();return saved;
+        });
+        assert.equal(await page.locator('#activasGrid .act-card').count(),30,'many positions render in ticker groups');
+        await page.evaluate(saved=>{ACTIVAS=JSON.parse(saved);activasSave();renderActivas()},originals);
+        await page.evaluate(()=>{showTab('activas');openGlobalCfg()});
+        assert.equal(await page.locator('#gcPanel_general').isVisible(),true);
+        await page.screenshot({path:path.join(output,'desktop-config-general.png'),fullPage:false});
+        await page.locator('#gcTab_cuenta').click();
+        assert.match(await page.locator('#gcAccountSnapshot').innerText(),/BP utilizado/);
+        await page.screenshot({path:path.join(output,'desktop-config-account.png'),fullPage:false});
+        await page.locator('#gcTab_strats').click();
+        assert.ok(await page.locator('#gc_stratTable .cfg-strategy-row').count()>5);
+        await page.screenshot({path:path.join(output,'desktop-config-strategies.png'),fullPage:false});
+        await page.locator('#gc_newCode').fill('TRY');
+        await page.locator('#gc_newStrat').fill('Prueba aislada');
+        await page.locator('#gc_newDir').selectOption('debit');
+        await page.evaluate(()=>gcAddStrat());
+        assert.equal(await page.evaluate(()=>CFG.customStrats.find(s=>s.code==='TRY').direction),'debit');
+        await page.locator('#gc_tp_TRY').fill('65');
+        await page.locator('#gc_tp_TRY').dispatchEvent('change');
+        assert.equal(await page.evaluate(()=>CFG.tpTargets.TRY),65);
+        await page.locator('#gc_stratTable input[data-orig="TRY"]').fill('TR2');
+        await page.locator('#gc_stratTable input[data-orig="TRY"]').dispatchEvent('change');
+        assert.equal(await page.evaluate(()=>CFG.tpTargets.TR2),65);
+        await page.evaluate(()=>gcDeleteStrat('TR2'));
+        assert.equal(await page.evaluate(()=>CFG.customStrats.some(s=>s.code==='TR2')),false);
+        await page.locator('#gcTab_pcs').click();
+        assert.match(await page.locator('#gcPcsInfo').innerText(),/v1.7/);
+        await page.screenshot({path:path.join(output,'desktop-config-pcs.png'),fullPage:false});
+        await page.locator('#gcTab_general').click();
+        await page.locator('#optionsValuationDate').fill('2026-11-27');
+        await page.locator('#optionsValuationDate').dispatchEvent('change');
+        assert.equal(await page.evaluate(()=>optionsValuationDate),'2026-11-27');
+        await page.evaluate(()=>closeGlobalCfg());
+        await page.reload({waitUntil:'domcontentloaded'});
+        assert.equal(await page.evaluate(()=>optionsValuationDate),'2026-11-27','DTE date persists');
+        await page.evaluate(()=>setOptionsValuationDate(marketISODate()));
+        await page.evaluate(()=>{showTab('activas');setActGroup('strat');setAllActGroups(true);toggleSpxPanel()});
+        assert.equal(await page.locator('.spx-expanded').isVisible(),false,'SPX panel folds');
+        await page.reload({waitUntil:'domcontentloaded'});
+        await page.evaluate(()=>showTab('activas'));
+        assert.equal(await page.evaluate(()=>ACT_GROUP_BY),'strat','group preference persists');
+        assert.equal(await page.locator('#activasGrid .act-group-items:visible').count(),0,'folded groups persist');
+        assert.equal(await page.locator('.spx-expanded').isVisible(),false,'SPX fold persists');
+        await page.evaluate(()=>{setActGroup('asset');setAllActGroups(false);toggleSpxPanel()});
         await page.evaluate(()=>showTab('hist'));
         const originalCount=await page.locator('#hFilteredStats .h-stat-val').first().innerText();
         await page.locator('#hSearch').fill('SPX');
@@ -126,6 +184,16 @@ const server=http.createServer((req,res)=>{
         assert.equal(afterRoll.id,beforeRoll.id,'FIX roll keeps the cycle ID');
         assert.equal(afterRoll.contracts,beforeRoll.contracts+1,'FIX roll adds one contract');
         assert.equal(afterRoll.exp,'2027-01-16');
+      }
+      if(label==='mobile'){
+        await page.evaluate(()=>openGlobalCfg());
+        for(const [tab,name] of [['general','general'],['cuenta','account'],['strats','strategies'],['pcs','pcs']]){
+          await page.locator('#gcTab_'+tab).click();
+          await page.screenshot({path:path.join(output,`mobile-config-${name}.png`),fullPage:false});
+          const size=await page.evaluate(()=>{const el=document.querySelector('#globalCfgOverlay .cfg-global-modal');return {scroll:el.scrollWidth,client:el.clientWidth}});
+          assert.ok(size.scroll<=size.client+2,`mobile config ${tab} has no horizontal overflow: ${JSON.stringify(size)}`);
+        }
+        await page.evaluate(()=>closeGlobalCfg());
       }
       await context.close();
     }

@@ -7,6 +7,7 @@ import {sessionCounts,sessionChanges,recordPageVisit,recordPageActivity,sessionV
 import {isPhotoNamespace} from './media-format.mjs';
 import {loadPrivateSettings,publicAiConfig,saveAiSettings,AI_PROVIDERS} from './private-settings.mjs';
 import {aiText} from './ai-proxy.mjs';
+import {loadNasdaqSpyCloses} from './spy-history.mjs';
 const COOKIE='__Host-ft_session';
 const now=()=>Math.floor(Date.now()/1000);
 const securityHeaders={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'same-origin','X-Frame-Options':'DENY'};
@@ -97,6 +98,13 @@ export function createWorker(dependencies={}){
         return json({session:user.session});
       }
       if(pathname==='/api/session'){const {sessionId,session,...identity}=user;return json({user:{...identity,repo:env.GITHUB_REPO},session,modules:MODULES,heartbeatSeconds:25,dataMode:env.RECORDS_ENABLED==='true'?'records':'legacy',writesEnabled:env.DATA_WRITES_ENABLED==='true'});}
+      if(pathname==='/api/market/spy-closes'){
+        if(request.method!=='GET')fail(405,'Metodo no permitido');
+        if(!canAccess(user,'options'))fail(403,'Modulo de Opciones no autorizado');
+        const year=Number(url.searchParams.get('year'));
+        if(!Number.isInteger(year)||year<2000||year>new Date().getUTCFullYear())fail(400,'Año no válido');
+        return json(await loadNasdaqSpyCloses(year,dependencies.spyHistoryFetch||fetch));
+      }
       if(pathname==='/api/logout'){
         if(request.method!=='POST')fail(405,'Metodo no permitido');csrf(request);
         await env.AUTH_DB.prepare('UPDATE sessions SET revoked=1 WHERE id=?').bind(user.sessionId).run();

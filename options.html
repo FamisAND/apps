@@ -11,7 +11,7 @@
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📈</text></svg>">
 <link rel="stylesheet" href="design-system.css">
-<link rel="stylesheet" href="options.css?v=20261128-polish">
+<link rel="stylesheet" href="options.css?v=20261128-controls">
 <style>
 .strat-picker{padding:10px 20px 6px;display:grid;grid-template-columns:repeat(auto-fill,minmax(138px,1fr));gap:8px;max-height:132px;overflow-y:auto;border-bottom:1px solid #101b28}
 .strat-pick-card{background:#0a1018;border:1px solid #1e2d3d;border-radius:6px;padding:7px 8px;cursor:pointer;min-height:72px;box-sizing:border-box;transition:border-color .16s,background .16s,box-shadow .16s}
@@ -216,25 +216,32 @@
 
 <!-- GLOBAL CONFIG MODAL -->
 <div class="cfg-overlay" id="globalCfgOverlay">
-  <div class="cfg-modal" style="width:680px;max-height:90vh;overflow-y:auto">
-    <div class="cfg-title">⚙ Configuración</div>
+  <div class="cfg-modal cfg-global-modal">
+    <div class="cfg-global-header"><div><span class="cfg-eyebrow">OPTIONS PRO</span><h2>Configuración</h2><p>Cuenta, operativa y preferencias</p></div><button type="button" class="cfg-close" onclick="closeGlobalCfg()" aria-label="Cerrar configuración">×</button></div>
 
-    <!-- TABS -->
-    <div style="display:flex;gap:4px;margin-bottom:18px;border-bottom:1px solid #1e2d3d;padding-bottom:0">
-      <button id="gcTab_activas" onclick="gcSetTab('activas')"
-        style="background:transparent;border:1px solid #1e2d3d;border-bottom:none;color:#5a7a9a;font-family:'Courier New',monospace;font-size:8px;padding:5px 14px;cursor:pointer;border-radius:3px 3px 0 0">Op Abiertas</button>
-      <button id="gcTab_strats" onclick="gcSetTab('strats')"
-        style="background:transparent;border:1px solid #1e2d3d;border-bottom:none;color:#5a7a9a;font-family:'Courier New',monospace;font-size:8px;padding:5px 14px;cursor:pointer;border-radius:3px 3px 0 0">Estrategias</button>
-    </div>
+    <nav class="cfg-global-tabs" aria-label="Secciones de configuración">
+      <button id="gcTab_general" type="button" onclick="gcSetTab('general')">General</button>
+      <button id="gcTab_cuenta" type="button" onclick="gcSetTab('cuenta')">Cuenta</button>
+      <button id="gcTab_strats" type="button" onclick="gcSetTab('strats')">Estrategias</button>
+      <button id="gcTab_pcs" type="button" onclick="gcSetTab('pcs')">SPX PCS</button>
+    </nav>
 
-    <!-- TAB: UMBRALES -->
-    
+    <section id="gcPanel_general" class="cfg-global-panel" hidden>
+      <div class="cfg-section-head"><h3>Fecha de valoración DTE</h3><p>La fecha permanece fija hasta que la cambies. Una posición que vence ese día muestra 0 DTE.</p></div>
+      <div class="cfg-date-row"><label>Fecha de valoración<input id="optionsValuationDate" type="date"></label><button type="button" id="optionsValuationToday">Hoy (Nueva York)</button><div class="cfg-date-today">Hoy en Nueva York <strong id="optionsValuationMarketToday">—</strong></div></div>
+      <p id="optionsValuationNotice" class="cfg-note"></p>
+      <div class="cfg-section-head"><h3>Operaciones abiertas</h3><p>Preferencias de vista de esta cuenta.</p></div>
+      <label class="cfg-setting-row">Agrupar posiciones por <select id="gc_groupBy"><option value="asset">Activo</option><option value="strat">Estrategia</option></select></label>
+      <label class="cfg-setting-row">Panel SPX PCS al abrir <select id="gc_spxCollapsed"><option value="0">Expandido</option><option value="1">Contraído</option></select></label>
+    </section>
 
-    <!-- TAB: ACTIVAS -->
-    <div id="gcPanel_activas" style="display:none">
-      <div class="cfg-field" style="margin-bottom:14px">
-        <label>Cash disponible en cuenta ($)</label>
-        <input type="number" id="gc_cash" step="100" placeholder="ej: 25000"/>
+    <section id="gcPanel_cuenta" class="cfg-global-panel" hidden>
+      <div class="cfg-section-head"><h3>Última lectura de cuenta</h3><p>Datos registrados en los snapshots; se muestran aquí como información.</p></div>
+      <div id="gcAccountSnapshot" class="cfg-account-grid"></div>
+      <div class="cfg-section-head"><h3>Cash para asignación</h3><p>Parámetro manual que usa el control de asignación de puts y los avisos de liquidez. No equivale al NAV ni al BP.</p></div>
+      <div class="cfg-field cfg-cash-field">
+        <label for="gc_cash">Cash disponible en cuenta ($)</label>
+        <input type="number" id="gc_cash" min="0" step="100" placeholder="ej: 25000"/>
       </div>
       <div style="display:none">
         <div class="cfg-col-hdr" style="color:#f0a500;margin-bottom:8px">Riesgo de asignación</div>
@@ -248,21 +255,13 @@
         <div style="font-size:9px;color:#2a4a6a;margin-bottom:8px">Estrategias cuyo maxRisk cuenta en el total de capital en riesgo.</div>
         <div id="gc_riskTotalWrap" style="display:flex;flex-wrap:wrap;gap:6px"></div>
       </div>
-    </div>
+    </section>
 
-    <!-- TAB: ESTRATEGIAS -->
-    <div id="gcPanel_strats" style="display:none">
-      <!-- TP por estrategia -->
-      <div style="margin-bottom:16px">
-        <div class="cfg-col-hdr" style="color:#4a9eff;margin-bottom:8px">TP objetivo por estrategia (%)</div>
-        <div id="gc_tpGrid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px"></div>
-      </div>
-
+    <section id="gcPanel_strats" class="cfg-global-panel" hidden>
       <!-- Tabla unificada de estrategias -->
       <div>
-        <div class="cfg-col-hdr" style="color:#3fb68b;margin-bottom:8px">Estrategias</div>
-        <div style="font-size:9px;color:#2a4a6a;margin-bottom:10px">Las integradas solo permiten cambiar el nombre. Las personalizadas permiten editar código, nombre y se pueden eliminar.</div>
-        <div id="gc_stratTable" style="display:flex;flex-direction:column;gap:4px;margin-bottom:10px"></div>
+        <div class="cfg-section-head"><h3>Catálogo y objetivos</h3><p>TP, tipo y patas de cada estrategia en una sola tabla. Los códigos integrados se conservan.</p></div>
+        <div id="gc_stratTable" class="cfg-strategy-table"></div>
         <!-- Fila de nueva estrategia -->
         <div style="display:flex;gap:6px;align-items:center;padding:7px 10px;background:#0a0e14;border:1px dashed #c084fc44;border-radius:4px;flex-wrap:wrap">
           <span style="font-family:'Courier New',monospace;font-size:8px;color:#2a4a6a;width:24px;flex-shrink:0">+</span>
@@ -278,7 +277,7 @@
             <option value="debit">Débito</option>
             <option value="neutral">Neutral</option>
           </select>
-          <span style="font-family:'Courier New',monospace;font-size:8px;color:#2a4a6a;flex:2;min-width:120px;padding:0 4px">Las patas (PC/PL/CC/CL) se definen con + / − en la fila tras añadir.</span>
+          <span style="font-size:11px;color:#a9bed6;flex:2;min-width:120px;padding:0 4px">Puedes ajustar las patas en la fila nueva.</span>
           <button onclick="gcAddStrat()"
             style="background:transparent;border:1px solid #c084fc;color:#c084fc;font-family:'Courier New',monospace;font-size:9px;padding:4px 10px;border-radius:3px;cursor:pointer;flex-shrink:0">+ Añadir</button>
         </div>
@@ -286,7 +285,9 @@
         <div id="gc_allStratList" style="display:none"></div>
         <div id="gc_customList"   style="display:none"></div>
       </div>
-    </div>
+    </section>
+
+    <section id="gcPanel_pcs" class="cfg-global-panel" hidden><div id="gcPcsInfo"></div></section>
 
     <div class="cfg-btns">
       <button class="cfg-cancel" onclick="closeGlobalCfg()">Cancelar</button>
@@ -423,16 +424,18 @@
     <div style="display:flex;align-items:center;gap:12px">
       <div id="actSummary" aria-label="Resumen de posiciones abiertas"></div>
       <div class="act-group-controls"><button id="actGroupAsset" class="active" onclick="setActGroup('asset')">Por activo</button><button id="actGroupStrat" onclick="setActGroup('strat')">Por estrategia</button></div>
+      <div class="act-fold-controls"><button type="button" onclick="setAllActGroups(false)">Expandir todos</button><button type="button" onclick="setAllActGroups(true)">Contraer todos</button></div>
       <select id="actSortBy" onchange="renderActivas()" style="background:#0a0e14;border:1px solid #1e2d3d;color:#5a7a9a;font-family:'Courier New',monospace;font-size:9px;padding:4px 7px;border-radius:3px;outline:none">
         <option value="dte">↑ DTE</option>
         <option value="pnl">P&L est.</option>
         <option value="tp">TP %</option>
         <option value="apertura">Apertura</option>
       </select>
-      <button id="actViewToggle" onclick="toggleActivasCompact()" title="Alternar vista compacta/detalle" style="background:#4a9eff11;border:1px solid #4a9eff44;color:#4a9eff;font-family:'Courier New',monospace;font-size:9px;letter-spacing:1px;text-transform:uppercase;padding:5px 10px;border-radius:3px;cursor:pointer">Vista rapida</button>
     <button onclick="openActModal(null)"   style="background:transparent;border:1px solid #4a9eff;color:#4a9eff;font-family:'Courier New',monospace;font-size:9px;letter-spacing:1px;text-transform:uppercase;padding:5px 12px;border-radius:3px;cursor:pointer">+ Nueva posición</button>
     </div>
   </div>
+
+  <div id="actValuationStale" class="act-stale-date" hidden></div>
 
   <div id="actRiskPanel" class="act-spx-panel" style="display:none"></div>
 
@@ -964,7 +967,7 @@
   <div class="page-heading"><div><h1>Riesgo de cuenta</h1><p>Sensibilidades y uso de capital de las lecturas registradas</p></div><div class="risk-heading-actions"><span id="dMetricsDate"></span><button onclick="openSnapModal()">+ Lectura</button></div></div>
   <div class="risk-headline" id="riskHeadline"></div>
   <div class="d-card" id="dMetricsSemaphore"><div id="dSemaphoreGrid" class="risk-card-grid"></div></div>
-  <div class="risk-footnote">Las ratios se calculan por lectura válida. Los datos ausentes se muestran sin estimaciones.</div>
+  <div class="risk-footnote" id="riskPriceFootnote">Las ratios se calculan por lectura válida. Los datos ausentes quedan vacíos.</div>
 </div>
 
 <!-- ENTRY MODAL -->
@@ -1124,7 +1127,7 @@ function saveCfg(){
   const prevRoadmapRules = normalizeRoadmapRules(CFG.roadmapRules);
   const prevShowUnrealized = CFG.showUnrealized;
   const prevStratDirections = CFG.stratDirections || {};
-  CFG = {
+  CFG = {...CFG,
     NP:  { ann:+document.getElementById('cfg_np_ann').value||20,  prob:+document.getElementById('cfg_np_prob').value||75,  ivr:+document.getElementById('cfg_np_ivr').value||35,  psig:+document.getElementById('cfg_np_psig').value||12 },
     PCS: { ann:+document.getElementById('cfg_pcs_ann').value||15, prob:+document.getElementById('cfg_pcs_prob').value||68, ivr:+document.getElementById('cfg_pcs_ivr').value||30, psig:+document.getElementById('cfg_pcs_psig').value||8  },
     dashGroup: prevDashGroup,
@@ -1935,7 +1938,7 @@ function showTab(name, btn){
   if(name==='dash'){ setTimeout(renderDash,100); }
   if(name==='activas'){ renderActivas(); }
   if(name==='strat'){ populateStratSelect(); renderStratOtroConfig(); renderStratDash(); }
-  if(name==='risk'){ renderSemaphores(); }
+  if(name==='risk'){ renderSemaphores(); loadHistoricalSpyCloses().then(()=>renderSemaphores()); }
   if(name==='calendar'){
     if(!_calYear){const latest=HIST.map(e=>e.cierre).filter(Boolean).sort().at(-1)||localISODate();_calYear=Number(latest.slice(0,4));_calMonth=Number(latest.slice(5,7));}
     renderCalModal();
@@ -4426,28 +4429,42 @@ function computeCapitalByMonth(allEntries){
 // ACTIVAS — posiciones abiertas
 // ══════════════════════════════════════════════════════════════════
 let ACTIVAS = [];
-let ACT_COMPACT_VIEW = (localStorage.getItem('ot_act_compact') || '1') !== '0';
 let ACT_EXPANDED_IDX = null;
 let ACT_DETAIL_RENDER = false;
-let ACT_GROUP_BY = 'asset';
+let ACT_GROUP_BY = CFG.actGroupBy==='strat'?'strat':'asset';
+function actCollapsedGroups(){
+  if(!CFG.actGroupCollapsed||typeof CFG.actGroupCollapsed!=='object'||Array.isArray(CFG.actGroupCollapsed))CFG.actGroupCollapsed={asset:{},strat:{}};
+  if(!CFG.actGroupCollapsed.asset)CFG.actGroupCollapsed.asset={};
+  if(!CFG.actGroupCollapsed.strat)CFG.actGroupCollapsed.strat={};
+  return CFG.actGroupCollapsed[ACT_GROUP_BY];
+}
+function saveActViewPrefs(){try{localStorage.setItem('ot_cfg',JSON.stringify(CFG));}catch(_e){}}
 function setActGroup(group){
   ACT_GROUP_BY=group==='strat'?'strat':'asset';
+  CFG.actGroupBy=ACT_GROUP_BY;
+  saveActViewPrefs();
   document.getElementById('actGroupAsset')?.classList.toggle('active',ACT_GROUP_BY==='asset');
   document.getElementById('actGroupStrat')?.classList.toggle('active',ACT_GROUP_BY==='strat');
   renderActivas();
 }
 
-function toggleActivasCompact(){
-  ACT_COMPACT_VIEW = !ACT_COMPACT_VIEW;
-  ACT_EXPANDED_IDX = null;
-  try{ localStorage.setItem('ot_act_compact', ACT_COMPACT_VIEW ? '1' : '0'); }catch(e){}
+function toggleActGroup(key){
+  const state=actCollapsedGroups();
+  state[key]=!state[key];
+  saveActViewPrefs();
   renderActivas();
 }
+function setAllActGroups(collapsed){
+  const state=actCollapsedGroups();
+  ACTIVAS.forEach(a=>{state[ACT_GROUP_BY==='strat'?(a.strat||'Sin estrategia'):(a.activo||'Sin activo')]=collapsed;});
+  saveActViewPrefs();
+  renderActivas();
+}
+function toggleSpxPanel(){CFG.spxPanelCollapsed=!CFG.spxPanelCollapsed;saveActViewPrefs();renderActivas();}
 
 function actCardClick(ev, idx){
   const tag = (ev.target && ev.target.tagName || '').toLowerCase();
   if(['button','input','select','textarea','a'].includes(tag) || ev.target.closest?.('button,input,select,textarea,a')) return;
-  if(!ACT_COMPACT_VIEW) return;
   ACT_EXPANDED_IDX = idx;
   renderActivas();
 }
@@ -4746,7 +4763,7 @@ function renderSpxAccountPanel(today){
   const nav = navInfo.value || 0;
   const risk = rows.reduce((s,x) => s + (x.m.risk || 0), 0);
   const credit = rows.reduce((s,x) => s + (x.m.premiumTotal || 0), 0);
-  const pnl = rows.reduce((s,x) => s + (Number.isFinite(x.m.pnlEst) ? x.m.pnlEst : 0), 0);
+  const pnl = rows.reduce((s,x) => s + (Number.isFinite(x.m.pnlEst) ? x.m.pnlEst-(x.a.comi||0) : 0), 0);
   const contracts = rows.reduce((s,x) => s + (x.m.contracts || 0), 0);
   const validTp = rows.filter(x => Number.isFinite(x.m.tpPct));
   const avgTp = validTp.length ? validTp.reduce((s,x) => s + x.m.tpPct, 0) / validTp.length : null;
@@ -4765,6 +4782,7 @@ function renderSpxAccountPanel(today){
   const warnCount = rows.filter(x => (x.road && x.road.tone === 'warn')).length;
   const badCount = rows.filter(x => (x.road && x.road.tone === 'bad')).length;
   const decision = _spxDecision(rows, riskPct, freshCount, warnCount, badCount, urgent, missingPrices);
+  const attention=rows.filter(x=>!x.m.hasPrice||(x.m.dteLeft!=null&&x.m.dteLeft<=0)||['warn','bad'].includes(x.road?.tone)).length;
   const cap = nav > 0 ? nav * 0.5 : 0;
   const headroom = cap > 0 ? Math.max(0, cap - risk) : null;
   const fmtPct = v => Number.isFinite(v) ? (v >= 0 ? '+' : '') + v.toFixed(1) + '%' : '--';
@@ -4799,14 +4817,12 @@ function renderSpxAccountPanel(today){
 
   el.style.display = '';
   el.innerHTML = `
-    <div class="spx-board">
-      <div class="spx-board-head">
-        <div>
-          <div class="spx-board-title">Estado cuenta SPX PCS</div>
-          <div class="spx-board-sub">Riesgo, checkpoints y posiciones que requieren atención.</div>
-        </div>
-        <span class="spx-board-pill" style="color:${decision.color};border-color:${decision.color};background:${decision.bg}">${esc(decision.label)}</span>
-      </div>
+    <div class="spx-board${CFG.spxPanelCollapsed?' is-collapsed':''}">
+      <button type="button" class="spx-fold-head" onclick="toggleSpxPanel()" aria-expanded="${!CFG.spxPanelCollapsed}">
+        <strong>Estado cuenta SPX PCS</strong><span>${rows.length} PCS · ${contracts} contratos</span><span>Riesgo ${riskPct!=null?fmtPlainPct(riskPct)+' NAV':'sin NAV'}</span><span>P&L ${missingPrices===rows.length?'—':fmtSignedUsd(pnl)}${missingPrices?' · parcial':''}</span>
+        <span class="spx-board-pill" style="color:${decision.color};border-color:${decision.color};background:${decision.bg}">${esc(decision.label)}</span>${attention?`<span class="spx-fold-alert">${attention} ${attention===1?'aviso':'avisos'}</span>`:''}<span class="spx-fold-caret" aria-hidden="true">${CFG.spxPanelCollapsed?'▸':'▾'}</span>
+      </button>
+      <div class="spx-expanded" ${CFG.spxPanelCollapsed?'hidden':''}>
       ${rows.length ? `
         <div class="spx-kpis">
           ${kpi('PCS / contratos', rows.length + ' / ' + contracts, missingPrices ? missingPrices + ' sin precio actual' : 'precios completos', missingPrices ? '#f0a500' : '#c9d1d9')}
@@ -4834,6 +4850,7 @@ function renderSpxAccountPanel(today){
           </div>
         </div>` :
         '<div class="spx-empty">No hay PCS SPX abiertos ahora mismo. Cuando abras spreads de SPX, aqui veras Fresh Risk, checkpoints, riesgo usado y accion sugerida.</div>'}
+      </div>
     </div>`;
 }
 
@@ -5014,9 +5031,10 @@ function renderActivas(){
     riskPanel.style.display = 'none';
     riskPanel.innerHTML = '';
   }
-  const viewBtn = document.getElementById('actViewToggle');
   if(!grid) return;
-  if(viewBtn) viewBtn.textContent = ACT_COMPACT_VIEW ? 'Ver detalle' : 'Vista rapida';
+  updateOptionsValuationNotice();
+  document.getElementById('actGroupAsset')?.classList.toggle('active',ACT_GROUP_BY==='asset');
+  document.getElementById('actGroupStrat')?.classList.toggle('active',ACT_GROUP_BY==='strat');
 
   // today must be declared BEFORE sort uses it
   const today = optionsValuationDate;
@@ -5113,18 +5131,25 @@ function renderActivas(){
     sumEl.innerHTML = `<span class="act-summary-item">${ACTIVAS.length} posiciones</span><span class="act-summary-item">${conPrecio}/${ACTIVAS.length} con precio</span><span class="act-summary-item" style="color:${pnlColor}">P&L abierto ${totalUnreal>=0?'+':''}$${totalUnreal.toFixed(0)}</span>${conPrecio<ACTIVAS.length?' <span class="act-partial">Parcial · faltan precios</span>':''}`;
   }
   if(ACT_EXPANDED_IDX===null||!ACTIVAS[ACT_EXPANDED_IDX])ACT_EXPANDED_IDX=sorted[0].i;
-  grid.classList.toggle('act-grid-compact', ACT_COMPACT_VIEW);
+  grid.classList.add('act-grid-compact');
   const groups=new Map();
   sorted.forEach(item=>{const key=ACT_GROUP_BY==='strat'?item.a.strat||'Sin estrategia':item.a.activo||'Sin activo';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item)});
-  grid.innerHTML = [...groups].map(([key,items])=>`<section class="act-group"><h2 class="act-group-heading">${esc(key)} <span>${items.length}</span></h2><div class="act-group-items">${items.map(({a,i})=>buildActCard(a,i,today)).join('')}</div></section>`).join('');
+  const collapsed=actCollapsedGroups();
+  grid.innerHTML = [...groups].map(([key,items])=>{
+    const folded=!!collapsed[key],measured=items.map(({a})=>_activeOpenMetrics(a,today));
+    const valid=measured.filter(m=>m.pnlEst!==null),missing=items.length-valid.length;
+    const groupPnl=measured.reduce((sum,m,i)=>sum+(m.pnlEst===null?0:m.pnlEst-(items[i].a.strat==='ACC'?0:(items[i].a.comi||0))),0);
+    const pnlText=valid.length?`${groupPnl>=0?'+':'−'}$${Math.abs(groupPnl).toLocaleString('es-ES',{maximumFractionDigits:0})}`:'P&L —';
+    const alerts=items.filter(({a},i)=>!measured[i].hasPrice||(measured[i].dteLeft!==null&&measured[i].dteLeft<=21)||['warn','bad'].includes(roadmapRecommendation(measured[i].dteLeft,measured[i].tpPct,a.strat)?.tone)).length;
+    return `<section class="act-group"><button type="button" class="act-group-heading act-group-toggle" aria-expanded="${!folded}"><span class="act-group-caret" aria-hidden="true">${folded?'▸':'▾'}</span><strong>${esc(key)}</strong><span class="act-group-count">${items.length} ${items.length===1?'posición':'posiciones'}</span><span class="act-group-pnl ${groupPnl<0?'negative':''}">${pnlText}${missing?(valid.length?' · parcial':' · sin datos'):''}</span>${alerts?`<span class="act-group-alert">${alerts} ${alerts===1?'aviso':'avisos'}</span>`:''}</button><div class="act-group-items" ${folded?'hidden':''}>${items.map(({a,i})=>buildActCard(a,i,today)).join('')}</div></section>`;
+  }).join('');
+  [...grid.querySelectorAll('.act-group-toggle')].forEach((button,i)=>button.addEventListener('click',()=>toggleActGroup([...groups.keys()][i])));
   const detail=document.getElementById('actDetailPanel');
   if(detail){
-    detail.style.display=ACT_COMPACT_VIEW?'':'none';
-    if(ACT_COMPACT_VIEW){
-      ACT_DETAIL_RENDER=true;
-      detail.innerHTML=buildActCard(ACTIVAS[ACT_EXPANDED_IDX],ACT_EXPANDED_IDX,today);
-      ACT_DETAIL_RENDER=false;
-    }
+    detail.style.display='';
+    ACT_DETAIL_RENDER=true;
+    detail.innerHTML=buildActCard(ACTIVAS[ACT_EXPANDED_IDX],ACT_EXPANDED_IDX,today);
+    ACT_DETAIL_RENDER=false;
   }
 
   // Attach price input listeners — use closure to capture correct original index
@@ -5206,8 +5231,8 @@ function buildActCard(a, idx, today){
   const tpTarget = (CFG.tpTargets||{})[strat] || 50;
   const tpAlertOn = tpPct!=null && tpPct >= tpTarget;
   if(tpAlertOn) cardClass += ' act-tp-alert';
-  if(ACT_COMPACT_VIEW && !ACT_DETAIL_RENDER) cardClass += ' act-compact';
-  if(ACT_COMPACT_VIEW && !ACT_DETAIL_RENDER && ACT_EXPANDED_IDX===idx) cardClass += ' selected';
+  if(!ACT_DETAIL_RENDER) cardClass += ' act-compact';
+  if(!ACT_DETAIL_RENDER && ACT_EXPANDED_IDX===idx) cardClass += ' selected';
 
   // Temporal efficiency (ET)
   // ── prima capturada ── Para spreads usamos el crédito NETO (pc-pd).
@@ -5306,7 +5331,7 @@ function buildActCard(a, idx, today){
   const premiumUnit = a.pCredito!=null ? Math.abs(premiumStoredToPoints(a.pCredito, a.contracts||1)) : null;
   const premiumCash = premiumUnit!=null ? premiumUnit * 100 * (a.contracts||1) : null;
 
-  if(ACT_COMPACT_VIEW && !ACT_DETAIL_RENDER){
+  if(!ACT_DETAIL_RENDER){
     const alert=heroPnlVal==null?'Sin precio actual · P/L no disponible':manageItems.find(m=>m.tone==='bad'||m.tone==='warn')?.label||'';
     return `<div class="${cardClass}" id="act_card_${idx}" role="button" tabindex="0" aria-label="Ver ${esc(a.activo||'posición')} ${esc(stratLabel)} ID ${esc(String(a.idOp||'—'))}" onclick="actCardClick(event,${idx})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();actCardClick(event,${idx})}">
       <div class="act-compact-head"><span class="act-ticker">${esc(a.activo||'—')}</span><span class="act-compact-strategy">${esc(stratLabel)}</span><span class="act-id">#${esc(String(a.idOp||'—'))}</span><span class="act-dte-pill" style="${dtePillStyle}">${dteText}</span></div>
@@ -5431,7 +5456,7 @@ function buildActCard(a, idx, today){
     </div>
     `}
 
-    ${(a.nota && (!ACT_COMPACT_VIEW || ACT_EXPANDED_IDX === idx)) ? `<div class="act-note" style="font-family:'Courier New',monospace;font-size:8px;color:#5a7a9a;margin-top:4px;padding:5px 8px;background:#0a0e14;border-radius:3px;border:1px solid #1e2d3d">${esc(a.nota)}</div>` : ''}
+    ${a.nota ? `<div class="act-note" style="font-family:'Courier New',monospace;font-size:8px;color:#5a7a9a;margin-top:4px;padding:5px 8px;background:#0a0e14;border-radius:3px;border:1px solid #1e2d3d">${esc(a.nota)}</div>` : ''}
 
     ${closedHTML}
     </section>
@@ -7794,7 +7819,7 @@ const BUILTIN_STRATS = [['NP','Naked Put',false,50],['PCS','Put Credit Spread',f
 // Tipos de pata reconocidos. Compactamos los nombres para la UI:
 //   SP = Short Put  · LP = Long Put  · SC = Short Call · LC = Long Call
 const LEG_KINDS_ORDER = ['SP','LP','SC','LC'];
-const LEG_KIND_LABELS = { SP:'PC', LP:'PL', SC:'CC', LC:'CL' };  // chip ultra-compacto
+const LEG_KIND_LABELS = { SP:'Put vend.', LP:'Put comp.', SC:'Call vend.', LC:'Call comp.' };
 const LEG_KIND_TITLES = { SP:'Put corto', LP:'Put largo', SC:'Call corto', LC:'Call largo' };
 
 const BUILTIN_STRAT_META = {
@@ -8267,7 +8292,7 @@ function gcBuildStratTable(){
   const wrap = document.getElementById('gc_stratTable');
   if(!wrap) return;
   const all    = getAllStrats();
-  const custom = new Set((CFG.customStrats||[]).map(s=>s.code));
+  const builtIn = new Set(BUILTIN_STRATS.map(s=>s[0]));
 
   // Grid: código | nombre | tipo | patas (chips +/-) | ✕
   // El TIPO es lo que hace que el cálculo de P&L use la fórmula correcta:
@@ -8276,19 +8301,12 @@ function gcBuildStratTable(){
   //   neutral → ACC (acciones)
   // Las PATAS son chips con +/- por cada tipo (PC/PL/CC/CL). La cuenta
   // se persiste en CFG.stratLegs[code] (override) o customStrats[i].legs.
-  const GRID_COLS = '64px 1fr 90px 1.4fr 32px';
-
-  // Header row — mismo tamaño que el resto (9px)
-  let html = `<div style="display:grid;grid-template-columns:${GRID_COLS};gap:6px;padding:4px 10px">
-    <span style="font-family:'Courier New',monospace;font-size:7px;color:#2a4a6a;text-transform:uppercase;letter-spacing:.5px">Código</span>
-    <span style="font-family:'Courier New',monospace;font-size:7px;color:#2a4a6a;text-transform:uppercase;letter-spacing:.5px">Nombre</span>
-    <span style="font-family:'Courier New',monospace;font-size:7px;color:#2a4a6a;text-transform:uppercase;letter-spacing:.5px" title="Crédito = cobras prima · Débito = pagas prima · Neutral = acciones">Tipo</span>
-    <span style="font-family:'Courier New',monospace;font-size:7px;color:#2a4a6a;text-transform:uppercase;letter-spacing:.5px" title="Patas de la estrategia: Put corto / Put largo / Call corto / Call largo. Usa + y − para ajustar.">Patas</span>
-    <span></span>
+  let html = `<div class="cfg-strategy-head">
+    <span>Código</span><span>Nombre completo</span><span>Tipo</span><span>TP objetivo</span><span>Patas</span><span>Acciones</span>
   </div>`;
 
   html += all.map(s=>{
-    const isCustom = custom.has(s.code);
+    const isCustom = !builtIn.has(s.code);
     const rowBg    = isCustom ? '#0d0a14' : '#0a0e14';
     const codeBorder = isCustom ? '#c084fc55' : '#1e2d3d';
     const codeColor  = isCustom ? '#c084fc'   : '#3a5a7a';
@@ -8320,20 +8338,29 @@ function gcBuildStratTable(){
 
     // Chips de patas con +/-
     const legsField = _gcRenderLegChips(s.code);
+    const tpValue=(CFG.tpTargets||{})[s.code]??s.tp??50;
 
-    return `<div style="display:grid;grid-template-columns:${GRID_COLS};gap:6px;align-items:center;padding:4px 10px;background:${rowBg};border-radius:3px;border:1px solid #1a2530">
-      ${codeField}
-      <input type="text" value="${s.label.replace(/"/g,'&quot;')}"
+    return `<div class="cfg-strategy-row" style="background:${rowBg}">
+      <div class="cfg-strategy-cell" data-label="Código">${codeField}</div>
+      <div class="cfg-strategy-cell" data-label="Nombre"><input type="text" value="${s.label.replace(/"/g,'&quot;')}"
         data-code="${s.code}"
         onchange="gcRenameStrat(this)"
-        style="background:#070b10;border:1px solid #1e2d3d;color:#c9d1d9;font-family:'Courier New',monospace;font-size:9px;padding:4px 6px;border-radius:3px;outline:none;width:100%;box-sizing:border-box"/>
-      ${dirField}
-      ${legsField}
-      ${delBtn}
+        style="background:#070b10;border:1px solid #1e2d3d;color:#c9d1d9;font-family:'Courier New',monospace;font-size:9px;padding:4px 6px;border-radius:3px;outline:none;width:100%;box-sizing:border-box"/></div>
+      <div class="cfg-strategy-cell" data-label="Tipo">${dirField}</div>
+      <div class="cfg-strategy-cell" data-label="TP objetivo"><input type="number" id="gc_tp_${s.code}" data-code="${s.code}" value="${tpValue}" min="0" max="100" step="1" onchange="gcUpdateTp(this)" aria-label="TP objetivo de ${esc(s.label)}" class="cfg-tp-input"><span class="cfg-tp-unit">%</span></div>
+      <div class="cfg-strategy-cell cfg-strategy-legs" data-label="Patas">${legsField}</div>
+      <div class="cfg-strategy-cell cfg-strategy-actions" data-label="Acciones">${delBtn}</div>
     </div>`;
   }).join('');
 
   wrap.innerHTML = html;
+}
+function gcUpdateTp(input){
+  const value=Number(input.value),code=input.dataset.code;
+  if(!Number.isFinite(value)||value<0||value>100){input.setCustomValidity('Introduce un TP entre 0 y 100');input.reportValidity();return;}
+  input.setCustomValidity('');
+  if(!CFG.tpTargets)CFG.tpTargets={};
+  CFG.tpTargets[code]=value;
 }
 
 // Render de los chips de patas (PC/PL/CC/CL) para un strat code.
@@ -9160,40 +9187,57 @@ function renderStratScatter(){
 // GLOBAL CONFIG MODAL
 // ══════════════════════════════════════════════════════════════════
 function openGlobalCfg(){
-  // ── Umbrales ──
   const o = CFG;
   const setV = (id,v) => { const el=document.getElementById(id); if(el) el.value=v; };
-  setV('gc_np_ann',  o.NP.ann);  setV('gc_np_prob', o.NP.prob);
-  setV('gc_np_ivr',  o.NP.ivr);  setV('gc_np_psig', o.NP.psig);
-  setV('gc_pcs_ann', o.PCS.ann); setV('gc_pcs_prob',o.PCS.prob);
-  setV('gc_pcs_ivr', o.PCS.ivr); setV('gc_pcs_psig',o.PCS.psig);
-
-  // ── Activas ──
   setV('gc_cash', o.cashAvail||0);
+  setV('gc_groupBy',ACT_GROUP_BY);
+  setV('gc_spxCollapsed',o.spxPanelCollapsed?'1':'0');
+  setV('optionsValuationDate',optionsValuationDate);
+  updateOptionsValuationNotice();
+  renderCfgAccountSnapshot();
+  renderCfgPcsInfo();
   _gcBuildRiskWrap('gc_riskTotalWrap',  'riskTotalStrats', '#f04545');
-
-  // ── Estrategias ──
-  _gcBuildTpGrid();
-  _gcBuildOtroWrap();
-  _gcBuildCustomList();
-  gcBuildAllStratList();
   gcBuildStratTable();
-
-  gcSetTab('activas');
+  gcSetTab('general');
   document.getElementById('globalCfgOverlay').classList.add('on');
 }
 
 function gcSetTab(tab){
-  ['umbrales','activas','strats'].forEach(t=>{
+  ['general','cuenta','strats','pcs'].forEach(t=>{
     const panel = document.getElementById('gcPanel_'+t);
     const btn   = document.getElementById('gcTab_'+t);
     if(!panel||!btn) return;
     const active = t===tab;
-    panel.style.display = active?'':'none';
-    btn.style.background = active?'#4a9eff11':'transparent';
-    btn.style.borderColor= active?'#4a9eff':'#1e2d3d';
-    btn.style.color      = active?'#4a9eff':'#5a7a9a';
+    panel.hidden=!active;
+    btn.classList.toggle('active',active);
+    btn.setAttribute('aria-selected',String(active));
   });
+}
+
+function renderCfgAccountSnapshot(){
+  const box=document.getElementById('gcAccountSnapshot');if(!box)return;
+  const navSnap=[...SNAPS].filter(s=>riskNum(s.val)>0).sort((a,b)=>a.date.localeCompare(b.date)).at(-1);
+  const reading=riskReadings().at(-1);
+  const fmt=v=>riskNum(v)>0?'$'+riskNum(v).toLocaleString('es-ES',{maximumFractionDigits:0}):'Sin dato';
+  const cell=(label,value,sub)=>`<div class="cfg-account-cell"><span>${label}</span><strong>${value}</strong><small>${sub}</small></div>`;
+  box.innerHTML=[
+    cell('NAV',fmt(navSnap?.val),navSnap?.date||'Sin snapshot'),
+    cell('BP utilizado',fmt(reading?.bpUsed),reading?.bpUsed>0?reading.ts:'No registrado en la última lectura'),
+    cell('BP disponible',fmt(reading?.bpAvailable),reading?.bpAvailable>0?reading.ts:'No registrado'),
+    cell('BP Usage',riskNum(reading?.bp)!==null?riskNum(reading.bp).toLocaleString('es-ES')+'%':'Sin dato',reading?.ts||'Sin lectura'),
+    cell('Última lectura',reading?.ts||'—','Métricas de riesgo')
+  ].join('');
+}
+
+function renderCfgPcsInfo(){
+  const box=document.getElementById('gcPcsInfo');if(!box)return;
+  const group=(title,items)=>`<section class="cfg-pcs-group"><h4>${title}</h4>${items.map(([label,value])=>`<div><span>${label}</span><strong>${value}</strong></div>`).join('')}</section>`;
+  box.innerHTML=`<div class="cfg-section-head"><h3>SPX Put Credit Spread</h3><p>Reglas v1.7 implementadas · consulta de solo lectura. La migración a v2.0 está pendiente de revisión.</p></div><div class="cfg-pcs-grid">${[
+    group('Entrada',[['Vencimiento','45 DTE aprox.'],['Put vendida','Delta 15–30'],['Anchura',PCS_GUIDE_WIDTH+' puntos'],['Crédito mínimo',PCS_ENTRY_CREDIT_MIN_PCT+'% del ancho nominal']]),
+    group('Gestión',[['Eficiencia temporal','ET ≥ +20 pp: revisar cierre'],['CP25','Cerrar con beneficio ciclo ≥25%'],['CP50','Cerrar con beneficio ciclo ≥50%'],['CP75','Beneficio: cerrar · pérdida: FIX/reducir']]),
+    group('Riesgo y estados',[['Riesgo base','50% NAV: techo orientativo'],['Normal','0–4 PCS según exposición'],['Defensa','0–1 PCS'],['Recovery','0 nuevas entradas']]),
+    group('Defensa',[['Emergency Review','Delta short ~50+, short perforado, caída fuerte o shock IV/Vega'],['FIX de calidad','Más tiempo y/o mejor strike con riesgo agregado aceptable'],['Comparación','Mantener, roll, reducción o cierre; crédito del FIX ≠ beneficio del ciclo']])
+  ].join('')}</div>`;
 }
 
 function _gcBuildRiskWrap(wrId, cfgKey, col){
@@ -9284,6 +9328,15 @@ function gcRenameCode(input){
   if(!CFG.customStrats) return;
   const s = CFG.customStrats.find(s=>s.code===orig);
   if(!s){ input.value = orig; return; }
+  for(const key of ['tpTargets','stratDirections','stratLegs']){
+    if(CFG[key]&&Object.prototype.hasOwnProperty.call(CFG[key],orig)){
+      CFG[key][newCode]=CFG[key][orig];
+      delete CFG[key][orig];
+    }
+  }
+  for(const key of ['riskTotalStrats','stratOtroSet']){
+    if(Array.isArray(CFG[key]))CFG[key]=CFG[key].map(code=>code===orig?newCode:code);
+  }
   s.code = newCode;
   input.setAttribute('data-orig', newCode);
   input.value = newCode;
@@ -9356,13 +9409,10 @@ function gcAddStrat(){
 }
 function saveGlobalCfg(){
   const getV = id => parseFloat(document.getElementById(id)?.value)||0;
-
-  // Umbrales
-  CFG.NP  = { ann:getV('gc_np_ann'),  prob:getV('gc_np_prob'),  ivr:getV('gc_np_ivr'),  psig:getV('gc_np_psig') };
-  CFG.PCS = { ann:getV('gc_pcs_ann'), prob:getV('gc_pcs_prob'), ivr:getV('gc_pcs_ivr'), psig:getV('gc_pcs_psig') };
-
-  // Activas — cash
   CFG.cashAvail = getV('gc_cash');
+  ACT_GROUP_BY=document.getElementById('gc_groupBy')?.value==='strat'?'strat':'asset';
+  CFG.actGroupBy=ACT_GROUP_BY;
+  CFG.spxPanelCollapsed=document.getElementById('gc_spxCollapsed')?.value==='1';
 
   // Risk strats
   const _readRisk = (wrId, cfgKey) => {
@@ -9378,9 +9428,6 @@ function saveGlobalCfg(){
     const v = parseFloat(document.getElementById('gc_tp_'+s.code)?.value);
     if(!isNaN(v)) CFG.tpTargets[s.code] = v;
   });
-
-  // OTRO set
-  CFG.stratOtroSet = all.filter(s=>document.getElementById('gc_otro_'+s.code)?.checked).map(s=>s.code);
 
   // Persist
   try{ localStorage.setItem('ot_cfg', JSON.stringify(CFG)); }catch(e){}
@@ -9948,6 +9995,8 @@ function addMetricEntry(){
     gamma:isNaN(gamma)?null:gamma,
     nav:Number.isFinite(navRead)&&navRead>0?navRead:null,
     spy:Number.isFinite(spy)&&spy>0?spy:null,
+    spySource:Number.isFinite(spy)&&spy>0?'Lectura registrada':null,
+    spyPriceDate:Number.isFinite(spy)&&spy>0?date:null,
     bpUsed:Number.isFinite(bpUsed)&&bpUsed>0?bpUsed:null
   });
   snap.metrics.sort((a,b)=>a.ts.localeCompare(b.ts));
@@ -9960,6 +10009,7 @@ function addMetricEntry(){
   renderSnapMetricsList();
   renderDash();
   renderSemaphores();
+  loadHistoricalSpyCloses().then(()=>renderSemaphores());
 }
 
 function renderSnapMetricsList(){
@@ -10022,11 +10072,36 @@ const _origOpenSnapModal = typeof openSnapModal === 'function' ? openSnapModal :
 // The following risk implementation replaces the old monthly-average calculations.
 // Monthly charts average ratios computed from individual, contemporaneous readings.
 function riskNum(v){ return v===null||v===undefined||v===''?null:(Number.isFinite(Number(v))?Number(v):null); }
+const spyHistoryCloses=new Map();
+const spyHistoryYears=new Set();
+let spyHistoryPending=null;
+function estimatedSpyClose(date){
+  let match=null;
+  for(const [tradingDate,close] of spyHistoryCloses){
+    if(tradingDate<=date&&(!match||tradingDate>match.date))match={date:tradingDate,close};
+  }
+  return match&&calendarDaysBetween(match.date,date)<=4?match:null;
+}
+async function loadHistoricalSpyCloses(){
+  if(spyHistoryPending)return spyHistoryPending;
+  const years=[...new Set(SNAPS.flatMap(s=>(s.metrics||[]).filter(m=>riskNum(m.spy)<=0&&riskNum(m.delta)!==null&&riskNum(m.theta)>0).map(m=>Number((m.ts||s.date).slice(0,4)))))].filter(y=>Number.isInteger(y)&&!spyHistoryYears.has(y));
+  if(!years.length)return false;
+  spyHistoryPending=Promise.allSettled(years.map(async year=>{
+    const response=await fetch(`/api/market/spy-closes?year=${year}`,{credentials:'same-origin'});
+    if(!response.ok)throw new Error('Sin cotizaciones de SPY');
+    const data=await response.json();
+    if(data.symbol!=='SPY'||data.kind!=='daily-close-estimate'||!Array.isArray(data.rows))throw new Error('Respuesta de SPY no válida');
+    data.rows.forEach(row=>{if(calendarDayIndex(row.date)!==null&&riskNum(row.close)>0)spyHistoryCloses.set(row.date,Number(row.close));});
+    if(data.rows.length)spyHistoryYears.add(year);
+  })).then(()=>true).finally(()=>{spyHistoryPending=null});
+  return spyHistoryPending;
+}
 function riskReadings(){
   return SNAPS.flatMap(s=>(s.metrics||[]).map(m=>{
     const sameDay=(s.navEntries||[]).find(n=>n.ts===m.ts);
     const nav=riskNum(m.nav)>0?riskNum(m.nav):riskNum(sameDay?.val)>0?riskNum(sameDay.val):s.date===m.ts&&riskNum(s.val)>0?riskNum(s.val):null;
-    return {...m,ts:m.ts||s.date,nav};
+    const ts=m.ts||s.date,estimated=riskNum(m.spy)>0?null:estimatedSpyClose(ts);
+    return {...m,ts,nav,spy:riskNum(m.spy)>0?riskNum(m.spy):estimated?.close??null,spySource:riskNum(m.spy)>0?(m.spySource||'Lectura registrada'):estimated?'Nasdaq · cierre diario estimado':null,spyPriceDate:riskNum(m.spy)>0?(m.spyPriceDate||ts):estimated?.date||null};
   })).sort((a,b)=>a.ts.localeCompare(b.ts));
 }
 function riskRatios(m){
@@ -10064,22 +10139,26 @@ function riskMini(series,months){
 }
 function renderSemaphores(){
   const grid=document.getElementById('dSemaphoreGrid');if(!grid)return;
-  const readings=riskReadings(),last=readings.at(-1),vals=last?riskRatios(last):{};
+  const readings=riskReadings(),last=readings.at(-1);
   const navSnap=[...SNAPS].filter(s=>riskNum(s.val)>0).sort((a,b)=>a.date.localeCompare(b.date)).at(-1);
   const navDate=(navSnap?.navEntries||[]).filter(n=>riskNum(n.val)>0).sort((a,b)=>a.ts.localeCompare(b.ts)).at(-1)?.ts||navSnap?.date||'Sin snapshot';
   const h=document.getElementById('riskHeadline');
   if(h)h.innerHTML=[['NAV',navSnap?riskNum(navSnap.val).toLocaleString('es-ES',{style:'currency',currency:'USD'}):'—',navDate],['Theta',riskNum(last?.theta)??'—','$/día'],['Delta β-SPY',riskNum(last?.delta)??'—',last?.ts||'—'],['Vega',riskNum(last?.vega)??'—',last?.ts||'—'],['BP Usage',riskNum(last?.bp)!==null?riskNum(last.bp)+'%':'—','reportado']].map(([title,value,sub])=>`<div><span>${title}</span><b>${value}</b><small>${sub}</small></div>`).join('');
   document.getElementById('dMetricsDate').textContent=last?'Última lectura: '+last.ts:'Sin lecturas';
+  const estimated=readings.filter(m=>m.spySource==='Nasdaq · cierre diario estimado').length;
+  const foot=document.getElementById('riskPriceFootnote');
+  if(foot)foot.textContent=estimated?`SPY: ${estimated} lecturas usan el cierre diario de Nasdaq como estimación, con fecha de cotización identificada. Las lecturas sin precio válido conservan el hueco.`:'Las ratios se calculan por lectura válida. Los datos ausentes quedan vacíos.';
   const months=riskMonths(readings);
   grid.innerHTML=RISK_DEFS.map(def=>{
-    const v=vals[def.key]??null,series=riskSeries(readings,def.key),theta=riskNum(last?.theta);
+    const lastValid=[...readings].reverse().find(m=>riskRatios(m)[def.key]!==null);
+    const v=lastValid?riskRatios(lastValid)[def.key]:null,series=riskSeries(readings,def.key),theta=riskNum(last?.theta);
     let [state,tone]=v===null?['Sin datos','neutral']:def.zone(v);
     if(v===null&&theta!==null&&theta<=0&&['delta_theta','vega_theta'].includes(def.key))state='Sin motor temporal positivo';
     const shown=v===null?'—':(v>0&&def.key!=='bp_usage'?'+':'')+v.toLocaleString('es-ES',{minimumFractionDigits:def.places,maximumFractionDigits:def.places})+def.unit;
     const hint=v===null&&def.key==='delta_theta'&&theta>0?(riskNum(last?.delta)===null?'Falta Delta de la lectura':'Falta SPY de la fecha de esta lectura'):v===null&&def.key==='theta_bp'?(theta===null?'Falta Theta de la lectura':'Falta BP utilizado real en dólares'):v===null&&['theta_nav','delta_10k'].includes(def.key)?'Falta NAV de la misma fecha':'';
-    const source=def.key==='delta_theta'&&riskNum(last?.spy)>0?' · SPY '+last.spy:def.key==='theta_bp'&&riskNum(last?.bpUsed)>0?' · BP $'+last.bpUsed:def.key==='vega_theta'&&riskNum(last?.vega)!==null?' · Vega '+last.vega:['theta_nav','delta_10k'].includes(def.key)&&riskNum(last?.nav)>0?' · NAV $'+last.nav:'';
+    const source=def.key==='delta_theta'&&riskNum(lastValid?.spy)>0?` · SPY $${lastValid.spy} (${lastValid.spyPriceDate}; ${lastValid.spySource})`:def.key==='theta_bp'&&riskNum(lastValid?.bpUsed)>0?' · BP $'+lastValid.bpUsed:def.key==='vega_theta'&&riskNum(lastValid?.vega)!==null?' · Vega '+lastValid.vega:['theta_nav','delta_10k'].includes(def.key)&&riskNum(lastValid?.nav)>0?' · NAV $'+lastValid.nav:'';
     const valid=readings.filter(m=>riskRatios(m)[def.key]!==null).length;
-    return `<article class="risk-card risk-${tone}"><div class="risk-card-top"><div><h2>${def.name}</h2><p>${def.sub}</p></div>${riskMini(series,months)}</div><strong>${shown}</strong><div class="risk-status">${state}</div>${hint?`<p class="risk-hint">${hint}</p>`:''}<div class="risk-card-meta">${last?.ts||'—'} · ${valid}/${readings.length} lecturas válidas${source}</div><details><summary>Fórmula y límites</summary><p>${def.formula}</p><p><b>Umbrales:</b> ${def.limits}</p><button type="button" onclick="semaphoreClick('${def.key}')">Ver evolución</button></details></article>`;
+    return `<article class="risk-card risk-${tone}"><div class="risk-card-top"><div><h2>${def.name}</h2><p>${def.sub}</p></div>${riskMini(series,months)}</div><strong>${shown}</strong><div class="risk-status">${state}</div>${hint?`<p class="risk-hint">${hint}</p>`:''}<div class="risk-card-meta">${lastValid?lastValid.ts:'Sin lectura válida'} · ${valid}/${readings.length} lecturas válidas${source}</div><details><summary>Fórmula y límites</summary><p>${def.formula}</p><p><b>Umbrales:</b> ${def.limits}</p><button type="button" onclick="semaphoreClick('${def.key}')">Ver evolución</button></details></article>`;
   }).join('');
 }
 function semaphoreClick(key){

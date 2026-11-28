@@ -8,7 +8,9 @@ const end=html.indexOf('// INIT — runs at page load',start);
 assert.ok(start>0&&end>start,'risk implementation must exist');
 const code=html.slice(start,end);
 function riskWith(snaps){
-  return new Function('SNAPS',`${code}; return {riskRatios,riskReadings,riskSeries,riskMonths,RISK_DEFS};`)(snaps);
+  const calendarDayIndex=s=>Math.floor(Date.parse(s+'T00:00:00Z')/86400000);
+  const calendarDaysBetween=(a,b)=>calendarDayIndex(b)-calendarDayIndex(a);
+  return new Function('SNAPS','calendarDayIndex','calendarDaysBetween',`${code}; return {riskRatios,riskReadings,riskSeries,riskMonths,RISK_DEFS,spyHistoryCloses,estimatedSpyClose};`)(snaps,calendarDayIndex,calendarDaysBetween);
 }
 
 test('signed theta and delta, and exact dated NAV',()=>{
@@ -71,4 +73,32 @@ test('risk timeline leaves missing months empty instead of joining distant obser
   const readings=riskReadings(),series=riskSeries(readings,'delta_theta');
   assert.deepEqual(riskMonths(readings),['2026-01','2026-02','2026-03']);
   assert.deepEqual(riskMonths(readings).map(m=>new Map(series.map(s=>[s.month,s.value])).get(m)??null),[3,null,3.12]);
+});
+
+test('historical daily close is dated, never future, and leaves missing snapshots unchanged',()=>{
+  const snaps=[{date:'2026-11',metrics:[
+    {ts:'2026-11-19',theta:20,delta:10,bp:50},
+    {ts:'2026-11-21',theta:20,delta:10,bp:50},
+    {ts:'2026-11-27',theta:20,delta:10,bp:50},
+    {ts:'2026-11-30',theta:20,delta:10,bp:50}
+  ]}];
+  const risk=riskWith(snaps);
+  risk.spyHistoryCloses.set('2026-11-20',700);
+  risk.spyHistoryCloses.set('2026-11-25',716.7);
+  const readings=risk.riskReadings();
+  assert.equal(readings[0].spy,null);
+  assert.equal(readings[1].spy,700);
+  assert.equal(readings[1].spyPriceDate,'2026-11-20');
+  assert.equal(readings[1].spySource,'Nasdaq · cierre diario estimado');
+  assert.equal(readings[2].spy,716.7);
+  assert.equal(readings[3].spy,null);
+  assert.equal(risk.riskRatios(readings[1]).delta_theta,3.5);
+  assert.equal(snaps[0].metrics[1].spy,undefined);
+  assert.equal(risk.riskRatios({...readings[1],theta:0}).delta_theta,null);
+});
+
+test('BP used dollars are independent of BP Usage percent and unavailable snapshots remain blank',()=>{
+  const risk=riskWith([]);
+  assert.equal(risk.riskRatios({theta:50,bp:75,bpUsed:20000}).theta_bp,0.25);
+  assert.equal(risk.riskRatios({theta:50,bp:75}).theta_bp,null);
 });
