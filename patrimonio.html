@@ -559,17 +559,20 @@ function originalCompanyBenefit(entry){
 }
 function exactEuro(v){return new Intl.NumberFormat('es-ES',{style:'currency',currency:'EUR',minimumFractionDigits:2,maximumFractionDigits:2}).format(v);}
 function companyMonthKey(entry){return `${entry.year}-${String(Number(entry.month)+1).padStart(2,'0')}`;}
-function trainingCompanySnapshot(key){
+function trainingCompanyMonths(){
   if(!window.FTRecords||!FTRecords.allowed('training'))return null;
   let source=FTRecords.values.get('training')?.ft_v4;
   if(typeof source==='string'){try{source=JSON.parse(source);}catch{return null;}}
-  const md=source?.months?.[key];if(!md)return null;
+  return source?.months||null;
+}
+function trainingCompanySnapshot(key){
+  const md=trainingCompanyMonths()?.[key];if(!md)return null;
   const current=`${new Date().getFullYear()}-${String(new Date().getMonth()+1).padStart(2,'0')}`;
   const gastos=md.gastos||[];
   const transfer=new Set(['dividendos','traspaso_interno','inversion_aporte','inversion_retiro']);
   const cat=g=>g.cat==='traspaso_interno'?g.cat:/^prestec\b/i.test(String(g.desc||'').trim())&&['financiero','otros','otro'].includes(g.cat)?'prestamo':g.cat;
   const operating=g=>!transfer.has(cat(g));
-  const closed=key<current&&gastos.some(g=>operating(g)&&cat(g)!=='prestamo');
+  const closed=key<=current&&gastos.some(g=>operating(g)&&cat(g)!=='prestamo');
   const turnover=(md.entries||[]).reduce((s,e)=>s+(Number(e.price)||0),0);
   const after=turnover-gastos.filter(operating).reduce((s,g)=>s+(Number(g.amount)||0),0);
   const loan=gastos.filter(g=>cat(g)==='prestamo').reduce((s,g)=>s+(Number(g.amount)||0),0);
@@ -577,6 +580,15 @@ function trainingCompanySnapshot(key){
   const amounts=['caja','inversiones','deuda'].map(k=>parseMoneyValue(m[k]));
   const net=amounts.every(Number.isFinite)?amounts[0]+amounts[1]-amounts[2]:null;
   return {key,closed,before:after+loan,after,loan,net,caja:amounts[0],inversiones:amounts[1],deuda:amounts[2]};
+}
+function latestTrainingCompanyPosition(key){
+  const months=trainingCompanyMonths();if(!months)return null;
+  for(const month of Object.keys(months).filter(k=>/^\d{4}-\d{2}$/.test(k)&&k<=key).sort().reverse()){
+    const m=months[month].meta||{};
+    const [caja,inversiones,deuda]=['caja','inversiones','deuda'].map(k=>parseMoneyValue(m[k]));
+    if([caja,inversiones,deuda].every(Number.isFinite))return {key:month,net:caja+inversiones-deuda};
+  }
+  return null;
 }
 
 function defaultSections(){
@@ -705,11 +717,13 @@ function parseMoneyValue(v){
 }
 function calcEmpParts(entry,p){
   const rolling=calcBen12Info(entry,p);
-  const snapshot=trainingCompanySnapshot(companyMonthKey(entry));
+  const position=latestTrainingCompanyPosition(companyMonthKey(entry));
   const manualNet=parseMoneyValue(entry.emp_caja);
-  const cajaRaw=snapshot?.closed&&snapshot.net!=null?snapshot.net:manualNet;
+  const manualPosition=entry?._companyManual?.net&&Number.isFinite(manualNet);
+  const cajaRaw=manualPosition?manualNet:position?.net??manualNet;
   const legacy=parseMoneyValue(entry.emp_ben12??entry.emp_fact);
-  const ben=rolling.count?rolling.sum:legacy;
+  const manualBenefit12=entry?._companyManual?.benefit12&&Number.isFinite(legacy);
+  const ben=manualBenefit12?legacy:rolling.count?rolling.sum:legacy;
   const hasBen=Number.isFinite(ben),hasCaja=Number.isFinite(cajaRaw);
   if(!hasBen&&!hasCaja)return null;
   const per=empPer(p);
@@ -718,7 +732,7 @@ function calcEmpParts(entry,p){
   const cajaTotal=hasCaja?cajaRaw:0;
   const valorBeneficio=ben12*per;
   const discrepancies=[...rolling.discrepancies];
-  if(snapshot?.closed&&snapshot.net!=null&&Number.isFinite(manualNet)&&Math.abs(snapshot.net-manualNet)>1)discrepancies.push(`${companyMonthKey(entry)} posición: ${exactEuro(manualNet)} manual / ${exactEuro(snapshot.net)} Full Training`);
+  if(!manualPosition&&position&&Number.isFinite(manualNet)&&Math.abs(position.net-manualNet)>1)discrepancies.push(`${position.key} posición: ${exactEuro(manualNet)} manual / ${exactEuro(position.net)} Full Training`);
   return{
     ben12,
     cajaTotal,
@@ -750,9 +764,11 @@ function calcBen12Info(entry,p){
   for(let i=0;i<12;i++){
     const d=new Date(Number(entry.year),Number(entry.month)-i,1);
     const key=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
-    if(key>=current){provisional=true;continue;}
+    if(key>current){provisional=true;continue;}
     const stored=byMonth.get(key),manual=originalCompanyBenefit(stored),ft=trainingCompanySnapshot(key);
-    if(ft?.closed){
+    if(stored?._companyManual?.benefitMonth&&Number.isFinite(manual)){
+      sum+=manual;count++;manualFallback=true;
+    }else if(ft?.closed){
       sum+=ft.before;count++;
       // El valor manual previo al ajuste fijo era después del pago bancario.
       if(Number.isFinite(manual)&&Math.abs(manual-ft.after)>1){
@@ -768,8 +784,10 @@ function calcBen12Rolling(entry,p){return calcBen12Info(entry,p).sum;}
 
 // Obtener el beneficio 12m calculado para mostrar en el formulario
 function getBen12Display(entry,p){
+  const manual=parseMoneyValue(entry.emp_ben12??entry.emp_fact);
+  if(entry?._companyManual?.benefit12&&Number.isFinite(manual))return manual;
   const rolling=calcBen12Info(entry,p);
-  return rolling.count?rolling.sum:parseMoneyValue(entry.emp_ben12??entry.emp_fact)||0;
+  return rolling.count?rolling.sum:Number.isFinite(manual)?manual:0;
 }
 
 // ── Calcular rentabilidad de un activo individual (sin aportaciones) ──
@@ -3385,12 +3403,12 @@ function copyPreviousMonthValues(){
   const deuda=document.getElementById("fi_deuda");
   if(deuda)deuda.value=prev.deuda||"";
   const caja=document.getElementById("fi_emp_caja");
-  if(caja)caja.value=prev.emp_caja||"";
+  if(caja){caja.value=prev.emp_caja||"";caja.dataset.companyEdited='1';}
   updateFP();
   toast("Valores copiados de "+MO[prev.month]+" "+prev.year,"green");
 }
 function clearMonthlyValues(){
-  document.querySelectorAll('#formFields input[id^="fi_"], #formFields input[id^="fc_"]').forEach(el=>{el.value='';});
+  document.querySelectorAll('#formFields input[id^="fi_"], #formFields input[id^="fc_"]').forEach(el=>{el.value='';if(['fi_emp_ben_mes','fi_emp_caja','fi_emp_ben12'].includes(el.id))el.dataset.companyEdited='1';});
   const note=document.getElementById("fi_note");if(note)note.value="";
   updateFP();
   toast("Formulario limpio","green");
@@ -3504,8 +3522,8 @@ function renderFormFields(prefill){
     const wrap=document.createElement("div");wrap.className="form-sec";
     wrap.innerHTML=`<div class="form-sec-hdr">${p.empresaSection.title} · ${part}% · PER ${per}</div>
       <div class="grid2">
-        <div><div class="fld-lbl" style="color:#f472b6">Beneficio empresa este mes (€)</div><input class="inp" type="number" id="fi_emp_ben_mes" placeholder="0" oninput="updateFP()" value="${Number.isFinite(originalCompanyBenefit(prefill))?originalCompanyBenefit(prefill):''}"></div>
-        <div><div class="fld-lbl" style="color:#e879f9">Posición neta empresa (€)</div><input class="inp" type="number" id="fi_emp_caja" placeholder="Caja + inversiones − deuda" oninput="updateFP()" value="${prefill?.emp_caja??''}"></div>
+        <div><div class="fld-lbl" style="color:#f472b6">Beneficio empresa este mes (€)</div><input class="inp" type="number" id="fi_emp_ben_mes" placeholder="0" oninput="this.dataset.companyEdited='1';updateFP()" value="${Number.isFinite(originalCompanyBenefit(prefill))?originalCompanyBenefit(prefill):''}"></div>
+        <div><div class="fld-lbl" style="color:#e879f9">Posición neta empresa (€)</div><input class="inp" type="number" id="fi_emp_caja" placeholder="Caja + inversiones − deuda" oninput="this.dataset.companyEdited='1';updateFP()" value="${prefill?.emp_caja??''}"></div>
       </div>
       <div class="formula-box hidden" id="formulaBox"></div>
       <div style="margin-top:8px;padding:6px 10px;background:#080d1a;border:1px dashed #1e2d4a;border-radius:8px;cursor:pointer;" onclick="document.getElementById('legacyBen12Wrap').classList.toggle('hidden')">
@@ -3513,7 +3531,7 @@ function renderFormFields(prefill){
       </div>
       <div id="legacyBen12Wrap" class="hidden" style="margin-top:6px">
         <div class="fld-lbl" style="color:#f472b6;opacity:.6">Beneficio últimos 12 meses (€)</div>
-        <input class="inp" type="number" id="fi_emp_ben12" placeholder="Solo histórico" oninput="updateFP()" value="${prefill?.emp_ben12??prefill?.emp_fact??''}" style="opacity:.6">
+        <input class="inp" type="number" id="fi_emp_ben12" placeholder="Solo histórico" oninput="this.dataset.companyEdited='1';updateFP()" value="${prefill?.emp_ben12??prefill?.emp_fact??''}" style="opacity:.6">
       </div>`;
     container.appendChild(wrap);
     setTimeout(updateFP,50);
@@ -3547,7 +3565,15 @@ function updateFP(){
   const box=document.getElementById("formulaBox");if(!box)return;
   const month=parseInt(document.getElementById("fMonth").value);
   const year=parseInt(document.getElementById("fYear").value);
-  const entry={key:`${year}-${month}`,year,month,emp_ben_mes:bMesEl?.value||'',emp_ben12:bEl?.value||'',emp_caja:cEl?.value||''};
+  const saved=p.entries.find(e=>e.year===year&&e.month===month);
+  const entry=saved?structuredClone(saved):{key:`${year}-${month}`,year,month};
+  entry._companyManual={...(entry._companyManual||{})};
+  for(const [el,field,flag] of [[bMesEl,'emp_ben_mes','benefitMonth'],[bEl,'emp_ben12','benefit12'],[cEl,'emp_caja','net']]){
+    if(!el?.dataset.companyEdited)continue;
+    entry[field]=el.value;
+    if(flag==='benefitMonth')delete entry._loan95151Sep2024;
+    entry._companyManual[flag]=el.value.trim()!=='';
+  }
   const parts=calcEmpParts(entry,p);
   const ben12=parts?.ben12||0,c=parts?.cajaTotal||0,per=empPer(p),part=empPart(p);
   const r=(ben12*per+c)*part;
@@ -3605,6 +3631,12 @@ function submitForm(){
     // Solo guardar emp_ben12 si el usuario lo introdujo manualmente (override)
     if(eb){if(eb.value.trim())entry.emp_ben12=eb.value;else delete entry.emp_ben12;}
     if(ec){if(ec.value.trim())entry.emp_caja=ec.value;else delete entry.emp_caja;}
+    const flags={...(entry._companyManual||{})};
+    for(const [el,flag] of [[ebMes,'benefitMonth'],[eb,'benefit12'],[ec,'net']]){
+      if(el?.dataset.companyEdited)flags[flag]=el.value.trim()!=='';
+    }
+    if(Object.values(flags).some(Boolean))entry._companyManual=flags;
+    else delete entry._companyManual;
   }
   const noteEl=document.getElementById("fi_note");if(noteEl)entry.note=noteEl.value.trim();
   const deudaEl=document.getElementById("fi_deuda");if(deudaEl)entry.deuda=deudaEl.value?parseMoneyValue(deudaEl.value)||0:0;
@@ -4349,6 +4381,19 @@ function toast(msg,type="green"){if(window.FTRecords&&type==='green'&&/guardad/i
 // ══════════════════════════════
 // INIT
 // ══════════════════════════════
+let companyRefreshInFlight=false;
+async function refreshCompanyValuation(){
+  if(companyRefreshInFlight||document.hidden||!curId||!window.FTRecords?.allowed('training'))return;
+  companyRefreshInFlight=true;
+  try{
+    await FTRecords.refresh('training');
+    if(document.getElementById('tab-dashboard')&&!document.getElementById('tab-dashboard').classList.contains('hidden'))renderDashboard();
+    else if(document.getElementById('tab-historial')&&!document.getElementById('tab-historial').classList.contains('hidden'))renderHistorial();
+    else if(document.getElementById('tab-form')&&!document.getElementById('tab-form').classList.contains('hidden'))updateFP();
+  }catch(_error){/* Un borrador local impide la recarga; la valoración visible se conserva. */}
+  finally{companyRefreshInFlight=false;}
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshCompanyValuation();});
 load();renderProfiles();updateSaveBtn();
 </script>
 </body>

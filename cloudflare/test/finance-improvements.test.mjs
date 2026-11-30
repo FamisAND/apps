@@ -138,6 +138,97 @@ test('el ajuste antiguo se revierte al leer, y doce meses son calendario consecu
   assert.equal(exact.provisional,true);
 });
 
+test('la valoración toma 12 beneficios vigentes y la última posición; responde al origen y al PER sin alterar registros',()=>{
+  const months=Object.fromEntries(Array.from({length:12},(_,i)=>{
+    const key=`${i===0?2025:2026}-${String(i===0?12:i).padStart(2,'0')}`;
+    return [key,{entries:[{price:i===11?2100:1100}],gastos:[{cat:'personal',amount:100}],meta:{caja:1000,inversiones:2000,deuda:500}}];
+  }));
+  months['2026-11'].meta={caja:1200,inversiones:2500,deuda:700};
+  const training={months};
+  const FTRecords={allowed:n=>n==='training',values:new Map([['training',{ft_v4:training}]])};
+  const fixedDate=class extends Date{constructor(...args){super(...(args.length?args:['2026-11-30T12:00:00Z']));}};
+  const src=between(pat,'function originalCompanyBenefit','function defaultSections')+
+    between(pat,'function calcEmpParts','// ── Calcular rentabilidad');
+  const ctx=context(src,{parseMoneyValue:money,window:{FTRecords},FTRecords,Date:fixedDate});
+  const entry={year:2026,month:10,key:'2026-10',emp_ben_mes:'99',emp_caja:'95',emp_ben12:'999'};
+  const p={entries:[entry],empresaSection:{per:4,participacion:49}};
+  const original=structuredClone({entry,training});
+  let valuation=ctx.calcEmpParts(entry,p);
+  assert.equal(ctx.trainingCompanySnapshot('2026-11').before,2000);
+  assert.equal(ctx.latestTrainingCompanyPosition('2026-11').net,3000);
+  assert.equal(valuation.months,12);
+  assert.equal(valuation.ben12,13000);
+  assert.equal(valuation.cajaTotal,3000);
+  assert.equal(valuation.total,26950);
+  training.months['2026-11'].entries[0].price+=200;
+  assert.equal(ctx.calcEmp(entry,p)-valuation.total,200*4*.49);
+  training.months['2026-11'].meta.caja+=300;
+  assert.equal(ctx.calcEmpParts(entry,p).cajaTotal,3300);
+  assert.equal(ctx.calcEmp(entry,p),(13200*4+3300)*.49);
+  p.empresaSection.per=5;
+  assert.equal(ctx.calcEmp(entry,p),(13200*5+3300)*.49);
+  assert.deepEqual(entry,original.entry);
+  assert.equal(original.training.months['2026-11'].entries[0].price,2100);
+});
+
+test('las alternativas manuales explícitas prevalecen, y sin datos del mes se usa la última posición completa',()=>{
+  const training={months:{
+    '2026-10':{entries:[{price:1100}],gastos:[{cat:'personal',amount:100}],meta:{caja:2000,inversiones:3000,deuda:500}},
+    '2026-11':{entries:[{price:2100}],gastos:[{cat:'personal',amount:100}],meta:{caja:2400,inversiones:3000,deuda:null}}
+  }};
+  const FTRecords={allowed:()=>true,values:new Map([['training',{ft_v4:training}]])};
+  const fixedDate=class extends Date{constructor(...args){super(...(args.length?args:['2026-11-30T12:00:00Z']));}};
+  const src=between(pat,'function originalCompanyBenefit','function defaultSections')+
+    between(pat,'function calcEmpParts','// ── Calcular rentabilidad');
+  const ctx=context(src,{parseMoneyValue:money,window:{FTRecords},FTRecords,Date:fixedDate});
+  const entry={year:2026,month:10,emp_ben_mes:'3000',emp_caja:'7000',emp_ben12:'5000'};
+  const p={entries:[entry],empresaSection:{per:4,participacion:49}};
+  assert.equal(ctx.latestTrainingCompanyPosition('2026-11').net,4500);
+  assert.equal(ctx.calcEmpParts(entry,p).cajaTotal,4500);
+  assert.equal(ctx.calcEmpParts(entry,p).ben12,3000);
+  entry._companyManual={benefitMonth:true,net:true,benefit12:true};
+  assert.equal(ctx.calcEmpParts(entry,p).ben12,5000);
+  assert.equal(ctx.calcEmpParts(entry,p).cajaTotal,7000);
+  assert.equal(ctx.calcEmp(entry,p),(5000*4+7000)*.49);
+  entry._companyManual.benefit12=false;
+  assert.equal(ctx.calcEmpParts(entry,p).ben12,4000);
+  FTRecords.allowed=()=>false;
+  assert.equal(ctx.calcEmp(entry,p),(3000*4+7000)*.49);
+});
+
+test('editar los campos de Empresa activa la alternativa manual en la vista previa y al guardar',()=>{
+  const entry={key:'2026-10',year:2026,month:10,assets:{},emp_ben_mes:'5204.3',emp_caja:'95389.47'};
+  const p={entries:[entry],empresaSection:{enabled:true,per:4,participacion:49}};
+  const els={
+    fMonth:{value:'10'},fYear:{value:'2026'},formFields:{_activeState:{}},
+    fi_emp_ben_mes:{value:'5204.3',dataset:{}},fi_emp_ben12:{value:'',dataset:{}},
+    fi_emp_caja:{value:'95389.47',dataset:{}},formulaBox:{classList:{remove(){}},innerHTML:''},
+    fi_note:{value:''},fi_deuda:{value:''}
+  };
+  let preview;
+  const globals={prof:()=>p,document:{getElementById:id=>els[id]||null},
+    calcEmpParts:e=>{preview=structuredClone(e);return {ben12:100,cajaTotal:200};},
+    empPer:()=>4,empPart:()=>.49,fmt:v=>String(v),profileAssets:()=>[],activeAssetsOf:()=>[],
+    originalCompanyBenefit:e=>Number(e?.emp_ben_mes),parseMoneyValue:money,save:()=>{},toast:()=>{},showTab:()=>{},MO:['','','','','','','','','','','Nov'],confirm:()=>true,
+    editKey:'2026-10'};
+  const ctx=context(between(pat,'function updateFP','function openEdit')+
+    between(pat,'function submitForm','function delEntry'),globals);
+  ctx.updateFP();
+  assert.equal(preview._companyManual.benefitMonth,undefined);
+  els.fi_emp_ben_mes.value='6000';els.fi_emp_ben_mes.dataset.companyEdited='1';
+  els.fi_emp_caja.value='110000';els.fi_emp_caja.dataset.companyEdited='1';
+  ctx.updateFP();
+  assert.equal(preview._companyManual.benefitMonth,true);
+  assert.equal(preview._companyManual.net,true);
+  assert.equal(preview.emp_ben_mes,'6000');
+  assert.equal(preview.emp_caja,'110000');
+  ctx.submitForm();
+  assert.equal(p.entries[0].emp_ben_mes,'6000');
+  assert.equal(p.entries[0].emp_caja,'110000');
+  assert.equal(p.entries[0]._companyManual.benefitMonth,true);
+  assert.equal(p.entries[0]._companyManual.net,true);
+});
+
 test('editar con Empresa oculta conserva Empresa, aportaciones, activos archivados y campos desconocidos',()=>{
   const old={key:'2026-0',year:2026,month:0,assets:{a:'10',arch:'99'},_activeAssets:['a','arch'],emp_ben_mes:'1701.51',_loan95151Sep2024:true,emp_caja:'700',contributions:{a:500},unknown:{keep:true},note:'antes'};
   const p={entries:[structuredClone(old)],empresaSection:{enabled:false}};
