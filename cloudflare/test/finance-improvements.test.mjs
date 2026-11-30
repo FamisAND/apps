@@ -291,7 +291,7 @@ test('editar con Empresa oculta conserva Empresa, aportaciones, activos archivad
   const els={fMonth:{value:'0'},fYear:{value:'2026'},formFields:{_activeState:{a:true}},fi_a:{value:'20'},fi_deuda:{value:'5'},fi_note:{value:'después'}};
   const ctx=context(between(pat,'function submitForm','function delEntry'),{
     prof:()=>p,document:{getElementById:id=>els[id]||null},editKey:'2026-0',
-    profileAssets:()=>[{id:'a'},{id:'arch',archived:true}],activeAssetsOf:()=>[{id:'a'}],
+    profileAssets:()=>[{id:'a'},{id:'arch',archived:true}],activeAssetsOf:()=>[{id:'a'}],isDividendIncomeAsset:()=>false,
     parseMoneyValue:money,save:()=>{},toast:()=>{},showTab:()=>{},confirm:()=>true,MO:['Ene']
   });
   ctx.submitForm();ctx.editKey='2026-0';ctx.submitForm();
@@ -302,6 +302,38 @@ test('editar con Empresa oculta conserva Empresa, aportaciones, activos archivad
   assert.equal(e._loan95151Sep2024,true);
   assert.equal(e.contributions.a,500);assert.equal(e.unknown.keep,true);
   assert.equal(e.note,'después');
+});
+
+test('Dividendos se registra como ingreso aunque IB Dividendos esté archivada, sin copiar el cobro anterior',()=>{
+  const p={sections:[
+    {id:'s_brokers',title:'Carteras',assets:[{id:'ib',name:'IB Dividendos',archived:true}]},
+    {id:'s_ing',title:'Ingresos',assets:[{id:'ing',name:'Ingresos mensuales'},{id:'div',name:'Dividendos ',archived:true,color:'#ff0'}]}
+  ],entries:[{key:'2026-9',year:2026,month:9,assets:{div:'90'},_activeAssets:['ing']}],empresaSection:{enabled:false}};
+  const container={children:[],innerHTML:'',appendChild(node){this.children.push(node);}};
+  const fields={fMonth:{value:'10'},fYear:{value:'2026'},formFields:container,
+    fi_div:{value:'150'},fi_ing:{value:''}};
+  const document={getElementById:id=>fields[id]||null,createElement:tag=>({tag,children:[],style:{},innerHTML:'',appendChild(node){this.children.push(node);}})};
+  const src=between(pat,'function profileAssets','// ── Patrimonio (excluye ingresos')+
+    between(pat,'function calcPat','function parseMoneyValue')+
+    between(pat,'function renderFormFields','function updateFP')+
+    between(pat,'function submitForm','function delEntry');
+  const ctx=context(src,{prof:()=>p,document,getPreviousEntryForForm:()=>p.entries[0],
+    parseMoneyValue:money,esc:v=>String(v),MO:['','','','','','','','','','','Nov'],
+    editKey:null,save:()=>{},toast:()=>{},showTab:()=>{},confirm:()=>true});
+  assert.equal(ctx.isDividendIncomeAsset(p,p.sections[0].assets[0]),false);
+  assert.equal(ctx.isDividendIncomeAsset(p,p.sections[1].assets[1]),true);
+  ctx.renderFormFields();
+  const rendered=container.children.flatMap(w=>w.children||[]).flatMap(g=>g.children||[]).map(c=>c.innerHTML).join(' ');
+  assert.match(rendered,/id="fi_div"[^>]*value=""/);
+  assert.doesNotMatch(rendered,/id="fi_ib"/);
+  assert.equal(container._activeState.div,true);
+  ctx.submitForm();
+  const saved=p.entries.at(-1);
+  assert.equal(saved.assets.div,'150');
+  assert.equal(saved._activeAssets.includes('div'),true);
+  assert.equal(saved._activeAssets.includes('ib'),false);
+  assert.equal(ctx.ingValue(saved,p),150);
+  assert.equal(ctx.calcPat(saved,p),0);
 });
 
 test('la proyección acepta 0 % y parte del último cierre, no del año actual',()=>{
