@@ -90,6 +90,62 @@ test('la tarjeta de beneficio conserva la presentación anterior y no ofrece sel
   assert.match(ft,/Inversiones · NAV y capital depositado/);
 });
 
+test('el dashboard incluye el mes actual con gastos o caja, excluye futuros y no inventa medias de beneficio',()=>{
+  const ctx=context(between(ft,'function hasRecordedOperatingExpense','function getChartLimits'),{
+    isOperatingExpense:g=>!['dividendos','traspaso_interno'].includes(g.cat)
+  });
+  const months={
+    '2026-09':{gastos:[{cat:'personal',amount:100}]},
+    '2026-10':{gastos:[{cat:'personal',amount:100}]},
+    '2026-11':{gastos:[{cat:'personal',amount:100}],meta:{caja:1500}},
+    '2026-12':{gastos:[{cat:'personal',amount:100}]}
+  };
+  assert.deepEqual(Array.from(ctx.dashboardMonthKeys(months,'2026-11')),['2026-09','2026-10','2026-11']);
+  months['2026-11']={gastos:[{cat:'dividendos',amount:1000}],meta:{caja:1500}};
+  assert.equal(ctx.hasRecordedOperatingExpense(months['2026-11']),false);
+  assert.deepEqual(Array.from(ctx.dashboardMonthKeys(months,'2026-11')),['2026-09','2026-10','2026-11']);
+  assert.deepEqual(Array.from(ctx.calcMovingAverage([100,200,null],2)),[null,150,null]);
+  months['2026-11']={gastos:[{cat:'dividendos',amount:1000}]};
+  assert.deepEqual(Array.from(ctx.dashboardMonthKeys(months,'2026-11')),['2026-09','2026-10']);
+});
+
+test('la gráfica muestra la caja de un mes sin gastos y deja su beneficio sin calcular',()=>{
+  const charts={};
+  const Chart=class{constructor(node,config){charts[node.id]=config;}destroy(){}};
+  const nodes=new Map();
+  const document={getElementById:id=>{
+    if(id==='cGymOcup'||id==='dashTrainerSelect')return null;
+    if(!nodes.has(id))nodes.set(id,{id,innerHTML:''});
+    return nodes.get(id);
+  }};
+  const db={clients:[],team:[],services:[],months:{
+    '2026-10':{entries:[{price:1000}],gastos:[{cat:'personal',amount:200}],meta:{caja:1000}},
+    '2026-11':{entries:[{price:1500}],gastos:[],meta:{caja:2000}}
+  }};
+  const fixedDate=class extends Date{constructor(...args){super(...(args.length?args:['2026-11-30T12:00:00Z']));}};
+  const src=between(ft,'function hasRecordedOperatingExpense','function getChartLimits')+
+    between(ft,'function renderDashboard','// Render del chart de ocupación por trainer mes a mes');
+  const ctx=context(src,{db,Date:fixedDate,document,Chart,
+    isOperatingExpense:g=>g.cat!=='dividendos',destroyDashCharts:()=>{},getChartLimits:()=>({min:0,max:100}),
+    calcTicketForMonth:()=>10,calcTicketForKeys:()=>10,
+    calcBreakEvenForKey:()=>({BE:100}),calcBreakEvenForKeys:()=>({BE:100}),
+    calcGymOccupancy:()=>({labels:[],data:[],horasMax:[],horasReales:[]}),
+    investmentStatsAt:()=>({deposited:null,market:null}),
+    effectiveGastoCat:g=>g.cat,renderMgnSegChart:()=>{},renderBEPersonalChart:()=>{},
+    fmt:v=>String(v),MES:['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'],
+    CAT_COL:{},CAT_LBL:{},GAS_COL:{},GAS_LBL:{},ZCFG:{},
+    dashRangeMonths:12,dashViewMode:'monthly',_dashCharts:{}});
+  ctx.renderDashboard();
+  assert.deepEqual(Array.from(charts.cDeuda.data.labels),['Oct 26','Nov 26']);
+  assert.deepEqual(Array.from(charts.cDeuda.data.datasets[1].data),[1000,2000]);
+  assert.deepEqual(Array.from(charts.cBen.data.datasets[0].data),[800,null]);
+  assert.deepEqual(Array.from(charts.cFG.data.datasets[0].data),[1000,null]);
+  db.months['2026-11'].gastos=[{cat:'personal',amount:300}];
+  ctx.renderDashboard();
+  assert.deepEqual(Array.from(charts.cBen.data.datasets[0].data),[800,1200]);
+  assert.match(nodes.get('dashKpis').innerHTML,/Facturación YTD 2026/);
+});
+
 test('CSV de abonos permite retiradas internas sin convertirlas en facturación',()=>{
   const src=between(ft,'function parseExtractoRows','function openImportPreview');
   const ctx=context(src,{

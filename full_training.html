@@ -1857,12 +1857,24 @@ function investmentStatsAt(key){
 }
 let _dashCharts={};
 
+function hasRecordedOperatingExpense(md){
+  return (md?.gastos||[]).some(g=>isOperatingExpense(g,'before')&&Number(g.amount)>0);
+}
+function hasRecordedCash(md){
+  const value=md?.meta?.caja;
+  return value!==undefined&&value!==null&&value!==''&&Number.isFinite(Number(value));
+}
+function dashboardMonthKeys(months,currentKey){
+  return Object.keys(months).sort().filter(key=>key<=currentKey&&
+    (hasRecordedOperatingExpense(months[key])||hasRecordedCash(months[key])));
+}
 
 // Calcular media móvil simple
 function calcMovingAverage(data,window=3){
   return data.map((val,i)=>{
     if(i<window-1)return null;
     const slice=data.slice(i-window+1,i+1);
+    if(slice.some(v=>v==null||!Number.isFinite(v)))return null;
     return slice.reduce((a,b)=>a+b,0)/window;
   });
 }
@@ -2058,14 +2070,10 @@ function renderDashboard(){
   const thisYear=new Date().getFullYear();
   const mks=Object.keys(db.months).sort();
   const currentKey=`${thisYear}-${String(new Date().getMonth()+1).padStart(2,'0')}`;
-  const ytdKeys=mks.filter(k=>k.startsWith(thisYear+'-')&&k<currentKey);
+  const ytdKeys=mks.filter(k=>k.startsWith(thisYear+'-')&&k<=currentKey);
 
-  // Un mes está "cerrado" si tiene al menos un gasto registrado.
-  // Los meses no cerrados no se cuentan en los KPIs YTD (ni ventas ni gastos)
-  // para no mostrar beneficios irreales antes de cargar los gastos.
-  const isMonthClosed=(md)=>{
-    return Array.isArray(md.gastos) && md.gastos.some(g=>isOperatingExpense(g,'before'));
-  };
+  // La caja muestra el mes, pero el resultado exige gastos operativos registrados.
+  const isMonthClosed=hasRecordedOperatingExpense;
 
   // ── YTD totals — only entries (Remesas) + gastos (sin dividendos). Packs (Masajes) are NOT included ──
   let ytdFact=0,ytdGas=0,ytdCobrado=0;
@@ -2108,12 +2116,7 @@ function renderDashboard(){
   
   document.getElementById('dashKpis').innerHTML=kpisHTML;
 
-  // Solo meses CERRADOS: los que ya tienen algún gasto no-dividendo cargado
-  const isClosed=k=>{
-    const md=db.months[k];
-    return k<currentKey&&(md.gastos||[]).some(x=>isOperatingExpense(x,'before')&&(parseFloat(x.amount)||0)>0);
-  };
-  const mksActivos=mks.filter(isClosed);
+  const mksActivos=dashboardMonthKeys(db.months,currentKey);
   
   let monthsToUse;
   if(dashRangeMonths===0){
@@ -2148,33 +2151,36 @@ function renderDashboard(){
     
     const years=Object.keys(yearMap).sort();
     labels=years;
+    const resultKeys=year=>yearMap[year].filter(k=>hasRecordedOperatingExpense(db.months[k]));
     
     // Calcular datos para cada año
     factData=years.map(year=>{
-      return yearMap[year].reduce((sum,k)=>(db.months[k].entries||[]).reduce((s,e)=>s+(parseFloat(e.price)||0),sum),0);
+      const keys=resultKeys(year);
+      return keys.length?keys.reduce((sum,k)=>(db.months[k].entries||[]).reduce((s,e)=>s+(parseFloat(e.price)||0),sum),0):null;
     });
     
     gasData=years.map(year=>{
-      return yearMap[year].reduce((sum,k)=>(db.months[k].gastos||[]).filter(g=>isOperatingExpense(g,'after')).reduce((s,g)=>s+(parseFloat(g.amount)||0),sum),0);
+      const keys=resultKeys(year);
+      return keys.length?keys.reduce((sum,k)=>(db.months[k].gastos||[]).filter(g=>isOperatingExpense(g,'after')).reduce((s,g)=>s+(parseFloat(g.amount)||0),sum),0):null;
     });
     
-    benData=factData.map((f,i)=>f-gasData[i]);
-    marginData=benData.map((b,i)=>factData[i]>0?((factData[i]-gasData[i])/factData[i])*100:0);
+    benData=factData.map((f,i)=>f==null?null:f-gasData[i]);
+    marginData=benData.map((b,i)=>b==null?null:factData[i]>0?b/factData[i]*100:0);
     
-    ticketData=years.map(year=>calcTicketForKeys(yearMap[year]));
+    ticketData=years.map(year=>resultKeys(year).length?calcTicketForKeys(resultKeys(year)):null);
 
-    beData=years.map(year=>calcBreakEvenForKeys(yearMap[year]).BE);
-    mgnSegData=factData.map((f,i)=>f>0?((f-beData[i])/f)*100:0);
+    beData=years.map(year=>resultKeys(year).length?calcBreakEvenForKeys(resultKeys(year)).BE:null);
+    mgnSegData=factData.map((f,i)=>f==null?null:f>0?((f-beData[i])/f)*100:0);
   } else {
     // Vista mensual
     labels=last12.map(k=>{const[y,m]=k.split('-');return MES[parseInt(m)-1].slice(0,3)+' '+y.slice(2);});
-    factData=last12.map(k=>(db.months[k].entries||[]).reduce((s,e)=>s+(parseFloat(e.price)||0),0));
-    gasData=last12.map(k=>(db.months[k].gastos||[]).filter(g=>isOperatingExpense(g,'after')).reduce((s,g)=>s+(parseFloat(g.amount)||0),0));
-    benData=factData.map((f,i)=>f-gasData[i]);
-    marginData=benData.map((b,i)=>factData[i]>0?((factData[i]-gasData[i])/factData[i])*100:0);
-    ticketData=last12.map(k=>calcTicketForMonth(k));
-    beData=last12.map(k=>calcBreakEvenForKey(k).BE);
-    mgnSegData=factData.map((f,i)=>f>0?((f-beData[i])/f)*100:0);
+    factData=last12.map(k=>hasRecordedOperatingExpense(db.months[k])?(db.months[k].entries||[]).reduce((s,e)=>s+(parseFloat(e.price)||0),0):null);
+    gasData=last12.map(k=>hasRecordedOperatingExpense(db.months[k])?(db.months[k].gastos||[]).filter(g=>isOperatingExpense(g,'after')).reduce((s,g)=>s+(parseFloat(g.amount)||0),0):null);
+    benData=factData.map((f,i)=>f==null?null:f-gasData[i]);
+    marginData=benData.map((b,i)=>b==null?null:factData[i]>0?b/factData[i]*100:0);
+    ticketData=last12.map(k=>hasRecordedOperatingExpense(db.months[k])?calcTicketForMonth(k):null);
+    beData=last12.map(k=>hasRecordedOperatingExpense(db.months[k])?calcBreakEvenForKey(k).BE:null);
+    mgnSegData=factData.map((f,i)=>f==null?null:f>0?((f-beData[i])/f)*100:0);
   }
   
   // Media móvil solo en vista mensual - cubre todo el período visible
@@ -2211,14 +2217,20 @@ function renderDashboard(){
   const allCats=[...new Set(mks.flatMap(k=>(db.months[k].entries||[]).map(e=>(db.services.find(s=>s.id===e.serviceId)?.category||'otro'))))];
   const catByMonth={};
   allCats.forEach(cat=>{
-    catByMonth[cat]=chartGroups.map(keys=>keys.reduce((total,k)=>total+(db.months[k].entries||[]).filter(e=>(db.services.find(s=>s.id===e.serviceId)?.category||'otro')===cat).reduce((s,e)=>s+(parseFloat(e.price)||0),0),0));
+    catByMonth[cat]=chartGroups.map(keys=>{
+      const resultKeys=keys.filter(k=>hasRecordedOperatingExpense(db.months[k]));
+      return resultKeys.length?resultKeys.reduce((total,k)=>total+(db.months[k].entries||[]).filter(e=>(db.services.find(s=>s.id===e.serviceId)?.category||'otro')===cat).reduce((s,e)=>s+(parseFloat(e.price)||0),0),0):null;
+    });
   });
 
   // Gas breakdown by month (excluding dividendos)
   const allGasCats=[...new Set(mks.flatMap(k=>(db.months[k].gastos||[]).filter(g=>isOperatingExpense(g,'after')).map(g=>effectiveGastoCat(g)||'otro')))];
   const gasByMonth={};
   allGasCats.forEach(cat=>{
-    gasByMonth[cat]=chartGroups.map(keys=>keys.reduce((total,k)=>total+(db.months[k].gastos||[]).filter(g=>isOperatingExpense(g,'after')&&(effectiveGastoCat(g)||'otro')===cat).reduce((s,g)=>s+(parseFloat(g.amount)||0),0),0));
+    gasByMonth[cat]=chartGroups.map(keys=>{
+      const resultKeys=keys.filter(k=>hasRecordedOperatingExpense(db.months[k]));
+      return resultKeys.length?resultKeys.reduce((total,k)=>total+(db.months[k].gastos||[]).filter(g=>isOperatingExpense(g,'after')&&(effectiveGastoCat(g)||'otro')===cat).reduce((s,g)=>s+(parseFloat(g.amount)||0),0),0):null;
+    });
   });
 
   const CHART_DEFAULTS={responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false},tooltip:{mode:'index',intersect:false},zoom:ZCFG},scales:{x:{grid:{color:'rgba(255,255,255,.04)'},ticks:{color:'#777',font:{size:10}}},y:{grid:{color:'rgba(255,255,255,.04)'},ticks:{color:'#777',font:{size:10},callback:v=>'€'+v.toLocaleString('es-ES')}}}};
@@ -2446,7 +2458,7 @@ function renderMgnSegChart(labels,factData,beData){
   const el=document.getElementById('cMgnSeg');
   if(!el)return;
   if(_dashCharts.mgnSeg){_dashCharts.mgnSeg.destroy();_dashCharts.mgnSeg=null;}
-  const mgnSeg=factData.map((f,i)=>f>0?((f-(beData[i]||0))/f)*100:0);
+  const mgnSeg=factData.map((f,i)=>f==null?null:f>0?((f-(beData[i]||0))/f)*100:0);
   const colorFor=v=>{if(v<10)return['rgba(224,53,53,.80)','#e03535'];if(v<20)return['rgba(251,146,60,.80)','#fb923c'];return['rgba(34,197,94,.80)','#22c55e'];};
   const colors=mgnSeg.map(v=>colorFor(v)[0]);
   const borders=mgnSeg.map(v=>colorFor(v)[1]);
