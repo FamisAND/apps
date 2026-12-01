@@ -76,6 +76,15 @@ export class RecordBridge {
     catch(error){this.status(namespace,error.status===409?'conflict':'error',error);throw error;}
     finally{this.saving.delete(namespace);}
   }
+  async recover(namespace){
+    if(!this.allowed(namespace)||!this.session().writesEnabled)throw fault('La sesion no permite recuperar este guardado',423);
+    if(this.saving.has(namespace))throw fault('Guardado en curso');
+    if(this.errors.has(namespace)&&!this.client.pending.has(namespace))await this.persistDraft(namespace);
+    if(this.client.pending.has(namespace))return this.retry(namespace);
+    if(this.states.get(namespace)?.state==='confirmed')return {unchanged:true};
+    if(!this.values.has(namespace))throw fault('No hay una copia local cargada para recuperar');
+    return this.save(namespace);
+  }
   async peek(namespace){
     if(!this.allowed(namespace))throw fault('Modulo no autorizado',403);
     const reader=new RecordClient({fetchImpl:this.fetch,checkpoint:async()=>{}});

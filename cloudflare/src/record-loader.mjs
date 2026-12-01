@@ -23,6 +23,22 @@ function download(value){
   const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
   const link=document.createElement('a');link.href=url;link.download='full-training-copia-'+new Date().toISOString().replaceAll(':','-')+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+const recoveryLabels={ot_hist:'Operaciones cerradas',ot_snaps:'Evolucion de cuenta',ot_activas:'Posiciones abiertas',ot_cfg:'Configuracion',actGroupCollapsed:'Grupos plegados'};
+function recoveryDifferences(local,remote){
+  const changed=[];
+  for(const key of new Set([...Object.keys(local||{}),...Object.keys(remote||{})])){
+    const a=local?.[key],b=remote?.[key];
+    if(JSON.stringify(a)===JSON.stringify(b))continue;
+    let detail='';
+    if(Array.isArray(a)||Array.isArray(b))detail=` (${Array.isArray(a)?a.length:0} local / ${Array.isArray(b)?b.length:0} central)`;
+    else if(a&&b&&typeof a==='object'&&typeof b==='object'){
+      const fields=[...new Set([...Object.keys(a),...Object.keys(b)])].filter(field=>JSON.stringify(a[field])!==JSON.stringify(b[field]));
+      if(fields.length)detail=': '+fields.slice(0,4).map(field=>recoveryLabels[field]||field).join(', ')+(fields.length>4?` y ${fields.length-4} mas`:'');
+    }
+    changed.push((recoveryLabels[key]||key)+detail);
+  }
+  return changed;
+}
 function mount(){
   window.addEventListener('beforeunload',event=>{if(bridge.pending()||bridge.settings?.pending||unsavedEditor()){event.preventDefault();event.returnValue='Hay cambios pendientes de confirmar';}});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)window.FTSession.refresh().catch(()=>{});});
@@ -31,34 +47,62 @@ function mount(){
   const status=document.createElement('span');status.id='ftRecordStatus';status.setAttribute('role','status');status.setAttribute('aria-live','polite');group.appendChild(status);
   function button(label,name,action,menu=false){const node=window.FTSession.control('button',label,name);node.onclick=()=>{if(menu)node.closest('details').open=false;action().catch(error=>alert(error.message));};if(menu){node.className='ft-menu-command';node.append(document.createTextNode(label));document.getElementById('ftSessionMenuItems').prepend(node);}else group.appendChild(node);return node;}
   button('Exportar copia','download',()=>bridge.exportDownload(),true);
+  const currentNamespace=FILE_NAMESPACE[file];
+  async function retryNamespace(namespace){
+    if(namespace===currentNamespace&&window.GitHubSync?.flush){
+      await window.GitHubSync.flush();
+      if(bridge.states.get(namespace)?.state!=='confirmed')throw new Error('El cambio sigue pendiente; revisa las versiones.');
+    }else await bridge.recover(namespace);
+  }
   const retry=button('Reintentar','retry',async()=>{
-    if(bridge.settings?.pending){await bridge.settings.save(bridge.settings.pending.cfg);return;}
-    const namespace=[...bridge.states].find(([,s])=>s.state!=='confirmed')?.[0]||FILE_NAMESPACE[file];
-    if(!namespace)return;
-    if(bridge.errors.has(namespace))await bridge.persistDraft(namespace);
-    if(bridge.client.pending.has(namespace))await bridge.retry(namespace);
-    else if(namespace==='funding')await bridge.save(namespace);
-    else if(window.GitHubSync)await window.GitHubSync.flush();
+    const pending=[...bridge.states].filter(([,state])=>state.state!=='confirmed').map(([namespace])=>namespace);
+    for(const namespace of pending)await retryNamespace(namespace);
+    if(bridge.settings?.pending)await bridge.settings.save(bridge.settings.pending.cfg);
   });
   button('Copias y espacio','storage',()=>showStorageDialog(bridge,download),true);
-  const compare=button('Comparar versiones','compare',async()=>{
-    const namespace=[...bridge.states].find(([,s])=>s.state!=='confirmed')?.[0]||FILE_NAMESPACE[file];
-    if(!namespace)return;
-    const remote=await bridge.peek(namespace),local=structuredClone(bridge.values.get(namespace));
-    const dialog=document.createElement('dialog');dialog.className='ft-dialog';dialog.style.width='min(900px,94vw)';
-    const title=document.createElement('h2');title.textContent='Revisar conflicto';title.style.fontSize='18px';dialog.appendChild(title);
-    const text=document.createElement('p');text.textContent='La copia local no se ha subido. Cargar la central conserva el borrador en el historial local; no sobrescribe la central.';dialog.appendChild(text);
-    const area=document.createElement('textarea');area.readOnly=true;area.value=JSON.stringify({modulo:namespace,copiaLocal:local,copiaCentral:remote},null,2);area.style.cssText='box-sizing:border-box;width:100%;height:280px;background:#0d1115;color:#eee';area.setAttribute('aria-label','Comparacion de versiones');dialog.appendChild(area);
-    const actions=document.createElement('div');actions.className='ft-actions';dialog.appendChild(actions);
-    const copy=document.createElement('button');copy.className='ft-button';copy.textContent='Exportar ambas';copy.onclick=()=>download({namespace,local,remote,editor:window.ghEditorSnapshot?.()||null});actions.appendChild(copy);
-    const load=document.createElement('button');load.className='ft-button';load.textContent='Conservar copia y cargar central';load.onclick=async()=>{
-      if(!confirm('Se conservara la copia local y se cargara la central. El formulario actual se cerrara. ¿Continuar?'))return;
-      load.disabled=true;
-      try{await bridge.exportDownload();await bridge.keepCopyAndLoadRemote(namespace);location.reload();}catch(error){load.disabled=false;alert(error.message);}
-    };actions.appendChild(load);
-    const close=document.createElement('button');close.className='ft-button';close.textContent='Volver';close.onclick=()=>{dialog.close();dialog.remove();};actions.appendChild(close);
-    document.body.appendChild(dialog);dialog.showModal();
-  });
+  async function reviewPending(){
+    const dialog=document.createElement('dialog');dialog.className='ft-dialog ft-recovery-dialog';
+    const title=document.createElement('h2');title.textContent='Guardados pendientes';dialog.appendChild(title);
+    const text=document.createElement('p');text.textContent='Revisa los modulos pendientes. Puedes reintentar el guardado o conservar una copia y cargar la version central.';dialog.appendChild(text);
+    const list=document.createElement('div');list.className='ft-recovery-list';dialog.appendChild(list);
+    const actions=document.createElement('div');actions.className='ft-actions';
+    const exportButton=document.createElement('button');exportButton.className='ft-button';exportButton.textContent='Exportar copia completa';exportButton.onclick=()=>bridge.exportDownload().catch(error=>alert(error.message));actions.appendChild(exportButton);
+    const close=document.createElement('button');close.className='ft-button';close.textContent='Cerrar';close.onclick=()=>dialog.close();actions.appendChild(close);dialog.appendChild(actions);
+    dialog.addEventListener('close',()=>dialog.remove());document.body.appendChild(dialog);dialog.showModal();
+    async function paint(){
+      list.replaceChildren();
+      const pending=[...bridge.states].filter(([,state])=>state.state!=='confirmed');
+      if(bridge.settings?.pending)pending.push(['__settings',{state:'draft'}]);
+      if(!pending.length){const empty=document.createElement('p');empty.textContent='Todo confirmado. Ya puedes seguir editando.';list.appendChild(empty);return;}
+      for(const [namespace,state] of pending){
+        const row=document.createElement('section');row.className='ft-recovery-row';list.appendChild(row);
+        const heading=document.createElement('h3');heading.textContent=namespace==='__settings'?'Configuracion privada':labels[namespace]||namespace;row.appendChild(heading);
+        const stateText=document.createElement('p');stateText.className='ft-muted';stateText.textContent=state.error?'Error: '+state.error:state.state==='draft'?'Copia local pendiente de subir':state.state==='pending'?'Esperando confirmacion central':'Requiere revision';row.appendChild(stateText);
+        const detail=document.createElement('p');detail.textContent='Comprobando version central...';row.appendChild(detail);
+        let remote=null,local=bridge.values.get(namespace);
+        if(namespace==='__settings')detail.textContent='Cambio de configuracion pendiente.';
+        else try{
+          remote=await bridge.peek(namespace);
+          const differences=recoveryDifferences(local,remote);
+          detail.textContent=differences.length?'Diferencias: '+differences.join(' · '):'La copia central ya contiene los mismos datos.';
+        }catch(error){detail.textContent='No se pudo consultar la copia central: '+error.message;}
+        const rowActions=document.createElement('div');rowActions.className='ft-actions';row.appendChild(rowActions);
+        const again=document.createElement('button');again.className='ft-button ft-primary';again.textContent='Reintentar guardado';again.disabled=!window.FTSession.writesEnabled;
+        again.onclick=async()=>{again.disabled=true;try{if(namespace==='__settings')await bridge.settings.save(bridge.settings.pending.cfg);else await retryNamespace(namespace);await paint();}catch(error){stateText.textContent='No se ha confirmado: '+error.message;again.disabled=false;}};rowActions.appendChild(again);
+        if(namespace==='__settings'||remote===null)continue;
+        const exportBoth=document.createElement('button');exportBoth.className='ft-button';exportBoth.textContent='Exportar ambas versiones';exportBoth.onclick=()=>download({namespace,local,remote,editor:window.ghEditorSnapshot?.()||null});rowActions.appendChild(exportBoth);
+        const central=document.createElement('button');central.className='ft-button';central.textContent='Usar version central';central.onclick=async()=>{
+          if(!confirm('Se conservara tu copia local en el historial y en un archivo descargado. Se cargara la version central. ¿Continuar?'))return;
+          central.disabled=true;
+          try{await bridge.exportDownload();await bridge.keepCopyAndLoadRemote(namespace);if(namespace===currentNamespace)location.reload();else await paint();}
+          catch(error){stateText.textContent='No se ha cambiado nada: '+error.message;central.disabled=false;}
+        };rowActions.appendChild(central);
+      }
+    }
+    await paint();
+  }
+  const compare=button('Revisar pendientes','compare',reviewPending);
+  button('Revisar guardados','compare',reviewPending,true);
   bar.insertBefore(group,document.getElementById('ftSessionTools'));window.FTIcons?.refresh();
   const spacer=document.createElement('div');spacer.setAttribute('aria-hidden','true');document.body.appendChild(spacer);
   function render(){

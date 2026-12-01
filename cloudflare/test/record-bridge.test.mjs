@@ -66,6 +66,20 @@ test('a draft survives reopening without replacing it with the central copy',asy
     await reopened.save('training_online');assert.deepEqual(await f.make().open('training_online'),value);assert.equal(reopened.pending(),false);
   }finally{f.db.close();}
 });
+test('recovery confirms a restored draft and clears the edit lock',async()=>{
+  const f=await fixture();try{
+    const copies=new Copies(),first=f.make(copies),value=await first.open('training_online');
+    value.tob_online_v2.clientes[0].peso=61;await first.setDraft('training_online',value);
+    const resumed=f.make(copies);await resumed.open('training_online');
+    assert.equal(resumed.pending(),true);
+    await resumed.recover('training_online');
+    assert.equal(resumed.pending(),false);
+    const next=structuredClone(resumed.values.get('training_online'));
+    next.tob_online_v2.clientes[1].peso=72;
+    await resumed.setDraft('training_online',next);await resumed.recover('training_online');
+    assert.deepEqual(await f.make().open('training_online'),next);
+  }finally{f.db.close();}
+});
 test('the compatibility facade leaves old localStorage keys untouched and bypasses its quota',async()=>{
   const f=await fixture();try{
     class Storage {constructor(){this.data=new Map([['tob_online_v2','original local data']]);}getItem(key){return this.data.get(key)??null;}setItem(){throw new Error('Synthetic localStorage quota');}removeItem(key){this.data.delete(key);}clear(){this.data.clear();}}
@@ -89,6 +103,18 @@ test('a lost reply survives reopening and confirms with the original request ID'
     await assert.rejects(()=>bridge.save('training_online'),/lost response/);const id=bridge.client.pending.get('training_online').requestId;
     const reopened=f.make(store);await reopened.open('training_online');assert.equal((await reopened.retry('training_online')).requestId,id);
     assert.equal(f.db.prepare('SELECT count(*) AS n FROM write_requests').get().n,1);assert.equal(reopened.pending(),false);
+  }finally{f.db.close();}
+});
+test('recovery retries the original pending request without duplicating it',async()=>{
+  const f=await fixture();try{
+    const store=new Copies(),first=f.make(store),value=await first.open('training_online');
+    value.tob_online_v2.clientes[0].peso=61;await first.setDraft('training_online',value);f.lose=true;
+    await assert.rejects(()=>first.save('training_online'),/lost response/);
+    const resumed=f.make(store);await resumed.open('training_online');
+    const requestId=resumed.client.pending.get('training_online').requestId;
+    assert.equal((await resumed.recover('training_online')).requestId,requestId);
+    assert.equal(resumed.pending(),false);
+    assert.equal(f.db.prepare('SELECT count(*) AS n FROM write_requests').get().n,1);
   }finally{f.db.close();}
 });
 
