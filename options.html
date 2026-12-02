@@ -2159,6 +2159,33 @@ function computeEntry(e){
   return {...e, dteIni, tiempoOp, tp, pNeto, totalNeto, profitOp, timePct, et};
 }
 
+// Una idea con rolls/cierres parciales entra una sola vez en las métricas de
+// estrategia, cuando deja de estar abierta. El historial diario conserva todas
+// las realizaciones individuales y sus fechas sin alterar los datos guardados.
+function completedStrategyCycles(){
+  const groups=new Map();
+  HIST.map(computeEntry).filter(e=>e.cierre).forEach(e=>{
+    const key=String(e.idOp||e.id||'')+'|'+String(e.activo||'');
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(e);
+  });
+  const openIds=new Set(ACTIVAS.map(a=>String(a.idOp||'')+'|'+String(a.activo||'')));
+  const cycles=[];
+  groups.forEach((rows,key)=>{
+    if(openIds.has(key))return;
+    if(rows.length===1){cycles.push(rows[0]);return;}
+    rows.sort((a,b)=>(a.cierre||'').localeCompare(b.cierre||'')||(a.apertura||'').localeCompare(b.apertura||''));
+    const final=rows.at(-1),first=rows[0];
+    const original=rows.find(e=>e.originalStrat)?.originalStrat||first.strat||final.strat;
+    const totalNeto=rows.reduce((sum,e)=>sum+(Number.isFinite(e.totalNeto)?e.totalNeto:0),0);
+    const maxRisk=final.maxRisk||rows.find(e=>e.maxRisk)?.maxRisk||null;
+    cycles.push({...final,strat:original,stratGroup:original,totalNeto,maxRisk,
+      profitOp:maxRisk>0?totalNeto/maxRisk*100:null,tp:null,et:null,
+      _grouped:true,_legs:rows.length});
+  });
+  return cycles;
+}
+
 // ── HELPER: Profit Factor + Esperanza Matemática (por fila y por ID) ──
 // Recibe array de entries computadas (con totalNeto). Devuelve { row:{...}, id:{...} }
 // Cada bloque contiene: wr, wins, losses, sumWins, sumLosses, avgWin, avgLoss, pf, em
@@ -2207,12 +2234,13 @@ function renderStats(){
   const el = document.getElementById('hStats');
   if(!HIST.length){ el.innerHTML=''; return; }
   const computed = HIST.map(computeEntry);
+  const completed = completedStrategyCycles();
   const total = HIST.length;
 
   // ── Agregación POR ID OPERATIVA ──
   // Cada idOp+activo es una "trade idea" económica. WR y P&L se calculan a este nivel.
   const groups = {};
-  computed.forEach(e=>{
+  completed.forEach(e=>{
     const key = (e.idOp||'—')+'|'+(e.activo||'');
     if(!groups[key]) groups[key] = {pnl:0, entries:0, capital:0};
     groups[key].pnl += Number.isFinite(e.totalNeto) ? e.totalNeto : 0;
@@ -2240,7 +2268,7 @@ function renderStats(){
   // profitOp ya está calculado como % (totalNeto_escalaPrima / capital × 100) — necesita corrección /100
   // No: profitOp = totalNeto/capital*100. totalNeto está en escala/100, así que profitOp ya es 100× menor del real.
   // Para mostrar el ROI real hay que multiplicar profitOp × 100.
-  const profitEntries = computed.filter(e=>e.profitOp!=null && Number.isFinite(e.profitOp));
+  const profitEntries = completed.filter(e=>e.profitOp!=null && Number.isFinite(e.profitOp));
   const avgProfitSimple = profitEntries.length>0
     ? profitEntries.reduce((s,e)=>s+e.profitOp,0) / profitEntries.length * 100
     : 0;
@@ -2263,7 +2291,7 @@ function renderStats(){
 
   // ── PF y EM via helper compartido ──
   // En el historial, principal = por ID (consistente con WR de esta vista).
-  const stats = computeStats(computed);
+  const stats = computeStats(completed);
   const pf = stats ? stats.id.pf : null;
   const em = stats ? stats.id.em : null;
   const pfRow = stats ? stats.row.pf : null;
@@ -3118,6 +3146,7 @@ function saveEntry(){
     if(_hEditEntry.parentIdOp)        entry.parentIdOp     = _hEditEntry.parentIdOp;
     if(_hEditEntry.originalStrat)     entry.originalStrat  = _hEditEntry.originalStrat;
     if(_hEditEntry.rollPata)          entry.rollPata       = _hEditEntry.rollPata;
+    if(_hEditEntry.rollAccounting)    entry.rollAccounting= _hEditEntry.rollAccounting;
     // Cierre multi-leg: preserva el detalle de las patas cerradas + el código
     // del combo (CCS, JL, etc.) — el resto del código y la UI de banner los miran.
     if(Array.isArray(_hEditEntry.closedLegs)) entry.closedLegs = _hEditEntry.closedLegs;
@@ -5614,7 +5643,7 @@ function legsSumCredit(legs){
   let net = 0; let any = false;
   legs.forEach(l => {
     if(l.prima == null) return;
-    net += (l.kind.startsWith('short_') ? +l.prima : -l.prima);
+    net += (l.kind.startsWith('short_') ? +l.prima : -l.prima)*Math.max(1,Math.abs(Number(l.qty||l.quantity||1)));
     any = true;
   });
   return any ? net : null;
@@ -8769,7 +8798,7 @@ function renderStratDash(){
   const period = document.getElementById('stratPeriod')?.value || 'all';
   renderStratPicker();
 
-  let data = HIST.map(computeEntry).filter(e=>e.cierre);
+  let data = completedStrategyCycles();
   if(period==='custom'){
     const from = document.getElementById('sDateFrom')?.value || '';
     const to   = document.getElementById('sDateTo')?.value   || '';
@@ -8787,14 +8816,6 @@ function renderStratDash(){
     data = data.filter(e=>(e.strat||e.stratGroup) === strat);
   }
   // If no strat: show ALL (same as main dashboard — so metrics match)
-
-  // ── Excluir cierres parciales del análisis por estrategia ────────
-  // isPartialClose marca entradas de "cierre de una pata" (LP/LC/SP/SC
-  // sueltas) que NO son resultados completos de la estrategia padre.
-  // Incluirlos en el análisis del PCS contaminaría win-rate, P&L/op,
-  // profit factor… porque son SOLO una pata, no la operativa entera.
-  // Su P&L sigue contabilizado en el dashboard global (P&L mensual etc).
-  data = data.filter(e => !e.isPartialClose);
 
   if(!data.length){
     document.getElementById('stratKpis').innerHTML =
@@ -9103,7 +9124,7 @@ function _getStratData(ignoreStrat){
   const from   = document.getElementById('sDateFrom')?.value || '';
   const to     = document.getElementById('sDateTo')?.value   || '';
 
-  let data = HIST.map(computeEntry).filter(e=>e.cierre);
+  let data = completedStrategyCycles();
 
   // Period filter
   if(period==='custom'){
@@ -9117,11 +9138,6 @@ function _getStratData(ignoreStrat){
   if(!ignoreStrat && strat && strat !== 'all'){
     data = data.filter(e=>(e.strat||e.stratGroup||'NP')===strat);
   }
-
-  // Excluir cierres parciales — son SOLO una pata, no resultado completo
-  // de la estrategia. Aparecen en el historial pero no contaminan el
-  // análisis por estrategia (win-rate, profit factor, comparativa).
-  data = data.filter(e => !e.isPartialClose);
 
   return data;
 }
@@ -10242,21 +10258,8 @@ function premiumTotalPointsToShare(totalPoints, contracts){
 }
 
 function rollLegDefaultCloseCommission(a, pata){
-  const legInfo = rollLegOriginalCred(a, pata);
-  if(legInfo && Array.isArray(a.legs)){
-    const killSet = new Set(legInfo.kinds);
-    const sum = a.legs
-      .filter(l => l && killSet.has(l.kind) && Number.isFinite(parseFloat(l.comi)))
-      .reduce((s,l)=>s + parseFloat(l.comi), 0);
-    if(sum > 0) return sum;
-  }
-  if(pata === 'todo' && Array.isArray(a.legs) && a.legs.length){
-    const sum = a.legs
-      .filter(l => l && Number.isFinite(parseFloat(l.comi)))
-      .reduce((s,l)=>s + parseFloat(l.comi), 0);
-    if(sum > 0) return sum;
-  }
-  return parseFloat(a.comi || 0) || 1.24;
+  // La comisión pagada al abrir no predice la comisión de este cierre.
+  return 1.24;
 }
 
 function rollBuildReplacementLegs(oldLegs, legInfo, newCredShare, newStrike, newOpenCommission, newExp){
@@ -10269,7 +10272,7 @@ function rollBuildReplacementLegs(oldLegs, legInfo, newCredShare, newStrike, new
     : null;
   const oldSigned = rolled.reduce((s,l)=>{
     const sign = String(l.kind || '').startsWith('short_') ? 1 : -1;
-    return s + sign * (Math.abs(parseFloat(l.prima) || 0));
+    return s + sign * (Math.abs(parseFloat(l.prima) || 0)) * Math.max(1,Math.abs(Number(l.qty||l.quantity||1)));
   }, 0);
   const factor = oldSigned ? (newCredShare / oldSigned) : null;
   const strikeNum = parseFloat(String(newStrike || '').split('-')[0]);
@@ -10307,6 +10310,7 @@ function openRollModal(idx){
     const _allS = getAllStrats();
     _rollStratSel.innerHTML = _allS.map(s=>`<option value="${s.code}">${s.label}</option>`).join('');
     _rollStratSel.value = a.strat || 'NP';
+    _rollStratSel.disabled=false;
   }
   // Populate pata selector based on strategy
   const _pataMap = {
@@ -10334,6 +10338,10 @@ function openRollModal(idx){
   if(_hint) _hint.textContent = _opts.length > 1
     ? 'La pata seleccionada se registrará en el historial. La activa se actualizará con los nuevos parámetros.'
     : 'Roll completo de la posición.';
+  document.getElementById('roll_original_premium').value='';
+  document.getElementById('roll_comi_original').value='';
+  document.getElementById('roll_commission_box').hidden=true;
+  rollUpdateOriginalInput(a,'todo');
   rollCalc();
   document.getElementById('rollOverlay').style.display = 'flex';
 }
@@ -10357,6 +10365,16 @@ function rollSelectPata(btn){
     const a = ACTIVAS[_rollIdx];
     const comiEl = document.getElementById('roll_comi_close');
     if(comiEl) comiEl.value = rollLegDefaultCloseCommission(a, _getRollPata()).toFixed(2);
+    const closePrice=document.getElementById('roll_pcl');
+    if(closePrice && _getRollPata()!=='todo')closePrice.value='';
+    const selectedExp=a.rollCredits?.[_getRollPata()]?.exp;
+    if(selectedExp)document.getElementById('roll_newexp').value=selectedExp;
+    document.getElementById('roll_comi_original').value='';
+    rollUpdateOriginalInput(a,_getRollPata());
+    const strategy=document.getElementById('roll_strat');
+    if(strategy)strategy.disabled=_getRollPata()!=='todo';
+    const commission=document.getElementById('roll_commission_box');
+    if(commission)commission.hidden=_getRollPata()==='todo';
   }
   rollCalc();
 }
@@ -10399,75 +10417,145 @@ function rollLegOriginalCred(a, pata){
   kinds.forEach(k => {
     // filter (no find): suma TODAS las patas del kind (p.ej. ratio spreads).
     a.legs.filter(l => l.kind === k && l.prima != null).forEach(m => {
-      net += (k.startsWith('short_') ? +m.prima : -m.prima);
+      net += (k.startsWith('short_') ? +m.prima : -m.prima)*Math.max(1,Math.abs(Number(m.qty||m.quantity||1)));
       found++;
     });
   });
   if(found === 0 || kinds.some(k=>!a.legs.some(l=>l.kind===k && l.prima!=null))) return null;
   return { pcShare: net, kinds };
 }
+function rollRatioCalls(a){
+  const explicit=Number(a.rollRatioCalls||a.ratioCalls);
+  if(Number.isInteger(explicit)&&explicit>=1&&explicit<=20)return explicit;
+  const note=String(a.nota||'');
+  const match=/(?:ratio\s*)?1\s*[:x]\s*(\d{1,2})/i.exec(note);
+  const parsed=match?Number(match[1]):0;
+  return parsed>=1&&parsed<=20?parsed:null;
+}
+function rollOppositePart(strat,pata){
+  if(strat==='JL')return pata==='put'?'ccs':pata==='ccs'?'put':null;
+  if(strat==='IC')return pata==='pcs'?'ccs':pata==='ccs'?'pcs':null;
+  return null;
+}
+function rollCreditsValid(a){
+  return a.rollCreditsTotal==null ||
+    (Math.abs(Number(a.rollCreditsTotal)-Number(a.pCredito))<1e-8 && Number(a.rollCreditsContracts||a.contracts||1)===Number(a.contracts||1));
+}
+function rollSelectedCredit(a,pata){
+  if(pata==='todo')return {pcShare:premiumStoredToPoints(a.pCredito,a.contracts||1)-Math.abs(premiumStoredToPoints(a.pDebito,a.contracts||1)),source:'total',kinds:null};
+  const legs=rollLegOriginalCred(a,pata);
+  if(legs)return {...legs,source:'patas'};
+  const saved=rollCreditsValid(a)?a.rollCredits?.[pata]:null;
+  if(saved&&Number.isFinite(+saved.premium))return {pcShare:+saved.premium,source:'registrada',kinds:ROLL_PATA_TO_KINDS[pata]||null};
+  const raw=document.getElementById('roll_original_premium')?.value?.trim();
+  if(raw===''||raw==null)return null;
+  const value=Number(raw);
+  return Number.isFinite(value)&&value!==0?{pcShare:value,source:'introducida',kinds:ROLL_PATA_TO_KINDS[pata]||null}:null;
+}
+function rollUpdateOriginalInput(a,pata){
+  const box=document.getElementById('roll_original_box');
+  const input=document.getElementById('roll_original_premium');
+  if(!box||!input)return;
+  const known=pata==='todo'||(rollCreditsValid(a)&&a.rollCredits?.[pata])||rollLegOriginalCred(a,pata);
+  box.hidden=!!known;
+  if(known)input.value='';
+  const source=document.getElementById('roll_original_source');
+  if(source)source.textContent=known&&pata!=='todo'?'Prima original recuperada automáticamente.':'';
+}
+function rollEstimatedLegShare(a,pata,legInfo){
+  const legs=Array.isArray(a.legs)?a.legs:[];
+  const complete=a.strat==='JL'?['short_put','short_call','long_call'].every(k=>legs.some(l=>l.kind===k)):
+    a.strat==='IC'?['short_put','long_put','short_call','long_call'].every(k=>legs.some(l=>l.kind===k)):
+    legs.some(l=>legInfo?.kinds?.includes(l.kind))&&legs.some(l=>!legInfo?.kinds?.includes(l.kind));
+  if(complete&&legInfo?.kinds?.length){
+    const units=l=>Math.max(1,Math.abs(Number(l.qty||l.quantity||1)));
+    const total=legs.reduce((s,l)=>s+units(l),0);
+    const selected=legs.filter(l=>legInfo.kinds.includes(l.kind)).reduce((s,l)=>s+units(l),0);
+    if(total&&selected)return {share:selected/total,detail:`${selected} de ${total} patas`};
+  }
+  if(a.strat==='JL'&&['put','ccs'].includes(pata)){
+    const calls=rollRatioCalls(a)||1;
+    const total=1+2*calls;
+    const selected=pata==='put'?1:2*calls;
+    return {share:selected/total,detail:`${selected} de ${total} contratos de opción${rollRatioCalls(a)?'':' · ratio estándar estimado'}`};
+  }
+  if(a.strat==='IC'&&['pcs','ccs'].includes(pata))return {share:0.5,detail:'2 de 4 patas'};
+  return {share:0.5,detail:'reparto entre dos bloques'};
+}
 function rollOpeningCommission(a,pata,legInfo){
   const original=Math.max(0,parseFloat(a.comi)||0);
-  if(pata==='todo')return original;
-  if(!legInfo || !Array.isArray(a.legs))return 0;
-  const rolled=a.legs.filter(l=>legInfo.kinds.includes(l.kind));
-  const listed=rolled.reduce((sum,l)=>sum+(Number.isFinite(parseFloat(l.comi))?Math.max(0,parseFloat(l.comi)):0),0);
-  return Math.min(original,listed>0?listed:original*rolled.length/a.legs.length);
+  if(pata==='todo')return {amount:original,estimated:false,detail:'total de la posición'};
+  const override=document.getElementById('roll_comi_original')?.value?.trim();
+  if(override!==''&&override!=null){
+    const amount=Number(override);
+    if(Number.isFinite(amount)&&amount>=0&&amount<=original)return {amount,estimated:false,detail:'importe indicado'};
+  }
+  const rolled=Array.isArray(a.legs)&&legInfo?.kinds?.length?a.legs.filter(l=>legInfo.kinds.includes(l.kind)):[];
+  const listed=rolled.length>0&&rolled.every(l=>l.comi!=null&&Number.isFinite(+l.comi))?rolled.reduce((s,l)=>s+Math.max(0,+l.comi),0):null;
+  if(listed!==null)return {amount:Math.min(original,listed),estimated:false,detail:'comisiones de las patas'};
+  const saved=rollCreditsValid(a)?a.rollCredits?.[pata]:null;
+  if(saved&&Number.isFinite(+saved.comiOpen))return {amount:Math.min(original,Math.max(0,+saved.comiOpen)),estimated:!!saved.estimatedCommission,detail:'registrada en este ciclo'};
+  const weight=rollEstimatedLegShare(a,pata,legInfo);
+  return {amount:+(original*weight.share).toFixed(2),estimated:true,detail:weight.detail};
 }
 function rollClosedResult(a,pata,legInfo,closePoints,contracts,closeCommission){
-  const rawOpen=legInfo ? legInfo.pcShare : premiumStoredToPoints(a.pCredito,contracts)-Math.abs(premiumStoredToPoints(a.pDebito,contracts));
+  if(!legInfo)return null;
+  const rawOpen=legInfo.pcShare;
   const debit=rawOpen<0 || (pata==='todo' && _entryIsLong(a));
   const openPoints=Math.abs(rawOpen);
   const close=Math.abs(closePoints);
-  const comiOpen=rollOpeningCommission(a,pata,legInfo);
+  const commission=rollOpeningCommission(a,pata,legInfo);
+  const comiOpen=commission.amount;
   const diff=debit?close-openPoints:openPoints-close;
   const pnl=diff*(a.mult||100)*contracts-comiOpen-closeCommission;
   const tp=openPoints>0?Math.min(100,Math.max(-100,diff/openPoints*100)):0;
-  return {openPoints,pnl,tp,comiOpen,debit};
+  return {openPoints,pnl,tp,comiOpen,debit,gross:diff*(a.mult||100)*contracts,commission};
 }
 
 function rollCalc(){
-  if(_rollIdx==null) return;
-  const a       = ACTIVAS[_rollIdx];
-  const pata    = _getRollPata();
-  // Crédito original: si la pata rolada coincide con detalle de a.legs,
-  // usamos el crédito de SOLO esa pata; si no, el crédito total de la posición.
-  const legInfo = rollLegOriginalCred(a, pata);
-  const pc_share  = legInfo ? legInfo.pcShare : premiumStoredToPoints(a.pCredito, a.contracts||1);
-  const pcl_share = parseFloat(document.getElementById('roll_pcl').value)||0;  // $/share
-  const comiCl    = parseFloat(document.getElementById('roll_comi_close').value)||0;
-  const comiOp    = parseFloat(document.getElementById('roll_comi_open').value)||0;
-  const ctr       = a.contracts||1;
-  const addCtr    = Math.max(0, parseInt(document.getElementById('roll_add_contracts')?.value || '0', 10) || 0);
-  const nextCtr   = ctr + addCtr;
-  const newCredTotal = parseFloat(document.getElementById('roll_newcred').value)||0;
-  const canAddCtr = pata === 'todo';
-  const newCred_share = premiumTotalPointsToShare(newCredTotal, nextCtr);
-
-  // P&L of leg being closed: ($/share × 100 shares × contratos) - comi
-  const pnlClose = rollClosedResult(a,pata,legInfo,pcl_share,ctr,comiCl).pnl;
-
-  // Net cost/credit of the roll itself ($/share × 100 × contratos)
-  const mult=a.mult||100;
-  const nextDebit=_stratDirectionOf(document.getElementById('roll_strat')?.value||a.strat)==='debit';
-  const closeDebit=rollClosedResult(a,pata,legInfo,pcl_share,ctr,comiCl).debit;
-  const rollNet=(nextDebit?-1:1)*newCred_share*mult*nextCtr
-    +(closeDebit?1:-1)*pcl_share*mult*ctr-comiCl-comiOp;
-
-  // Accumulated credit for the whole ID (closed legs + this close)
-  // prevClosed viene en escala "prima" (totalNetoOvr histórico = pneto/100)
-  const prevClosed = HIST.filter(h=>String(h.idOp)===String(a.idOp)&&h.activo===a.activo)
-    .reduce((s,h)=>s+(computeEntry(h).totalNeto||0),0);
-  // accumAfter en $ reales
-  const accumAfter = prevClosed * 100 + pnlClose;
-
-  const col = v => v>=0?'#3fb68b':'#f04545';
-  const fmt = v => (v>=0?'+':'')+v.toFixed(2);
-  document.getElementById('roll_prev_close').innerHTML  = '<span style="color:'+col(pnlClose)+'">'+fmt(pnlClose)+'$</span>'
-    + (legInfo ? `<span style="color:#3a5468;font-size:8px;display:block;margin-top:2px">cred. pata: $${pc_share.toFixed(2)}/share (de legs)</span>` : '');
-  document.getElementById('roll_prev_accum').innerHTML  = '<span style="color:'+col(accumAfter)+'">'+fmt(accumAfter)+'$</span>';
-  document.getElementById('roll_prev_net').innerHTML    = '<span style="color:'+col(rollNet)+'">'+fmt(rollNet)+'$</span>'
-    + (addCtr ? `<span style="color:${canAddCtr ? '#3a5468' : '#f0a500'};font-size:8px;display:block;margin-top:2px">${canAddCtr ? 'nueva posición: '+nextCtr+' contratos' : 'añadir contratos solo en roll completo'}</span>` : '');
+  if(_rollIdx==null)return;
+  const a=ACTIVAS[_rollIdx],pata=_getRollPata(),credit=rollSelectedCredit(a,pata);
+  const ctr=a.contracts||1,mult=a.mult||100;
+  const added=Math.max(0,parseInt(document.getElementById('roll_add_contracts')?.value||'0',10)||0);
+  const nextCtr=ctr+added;
+  const closeRaw=document.getElementById('roll_pcl').value;
+  const newRaw=document.getElementById('roll_newcred').value;
+  const closePts=closeRaw!==''?Number(closeRaw):NaN;
+  const newPts=newRaw!==''?Number(newRaw):NaN;
+  const comiClose=Number(document.getElementById('roll_comi_close').value)||0;
+  const comiOpen=Number(document.getElementById('roll_comi_open').value)||0;
+  const ready=credit&&Number.isFinite(closePts)&&closePts>=0;
+  const result=ready?rollClosedResult(a,pata,credit,closePts,ctr,comiClose):null;
+  const oldTotal=premiumStoredToPoints(a.pCredito,ctr)-Math.abs(premiumStoredToPoints(a.pDebito,ctr));
+  const remaining=credit?+(oldTotal-credit.pcShare).toFixed(6):null;
+  const openNew=credit&&Number.isFinite(newPts)?+(remaining+newPts).toFixed(6):null;
+  const newDebit=pata==='todo'?_stratDirectionOf(document.getElementById('roll_strat')?.value||a.strat)==='debit':!!result?.debit;
+  const grossRoll=result&&Number.isFinite(newPts)
+    ?(newDebit?-1:1)*newPts*mult*nextCtr+(result.debit?1:-1)*closePts*mult*ctr:null;
+  const netRoll=grossRoll==null?null:grossRoll-comiClose-comiOpen;
+  const earlier=HIST.filter(h=>String(h.idOp)===String(a.idOp)&&h.activo===a.activo)
+    .map(computeEntry).filter(h=>Number.isFinite(h.totalNeto));
+  const realizedBefore=earlier.reduce((sum,h)=>sum+h.totalNeto*100,0);
+  const grossBefore=earlier.reduce((sum,h)=>sum+h.totalNeto*100+(h.comi||0),0);
+  const cycleGross=result&&openNew!=null?grossBefore+result.gross+openNew*mult*nextCtr:null;
+  const cycleRealized=result?realizedBefore+result.pnl:null;
+  const fmt=v=>v==null||!Number.isFinite(v)?'—':`${v>=0?'+':'−'}$${Math.abs(v).toLocaleString('es-ES',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+  const show=(id,value)=>{const node=document.getElementById(id);if(node)node.textContent=fmt(value);};
+  const pending=credit?'Introduce el precio de cierre para calcular el resultado.':'Pendiente de prima original';
+  show('roll_prev_gross',result?.gross);
+  show('roll_prev_close',result?.pnl);
+  show('roll_prev_roll_gross',grossRoll);
+  show('roll_prev_net',netRoll);
+  show('roll_prev_remaining',remaining==null?null:remaining*mult*ctr);
+  show('roll_prev_open',openNew==null?null:openNew*mult*nextCtr);
+  show('roll_prev_cycle',cycleGross);
+  show('roll_prev_accum',cycleRealized);
+  const status=document.getElementById('roll_prev_status');
+  if(status)status.textContent=!result?pending:
+    `Prima ${credit.source} · comisión de apertura ${result.commission.estimated?'estimada':'registrada'}: ${fmt(result.comiOpen)} (${result.commission.detail}). El P/L realizado incluye esa comisión; el crédito neto del roll incluye solo las comisiones del cierre y la nueva apertura.`;
+  const commissionHint=document.getElementById('roll_comi_source');
+  if(commissionHint)commissionHint.textContent=result?
+    `${fmt(result.comiOpen)} ${result.commission.estimated?'estimada':'registrada'} · ${result.commission.detail}. Puedes corregirla si conoces el importe real.`:'';
 }
 
 async function confirmRoll(){
@@ -10475,10 +10563,8 @@ async function confirmRoll(){
   const rollIdx = _rollIdx;
   const a         = ACTIVAS[_rollIdx];
   const pata      = _getRollPata();
-  // Crédito original: si la pata rolada coincide con detalle de a.legs, usamos
-  // el crédito SOLO de esa pata. Si no, el crédito total de la posición.
-  const legInfo   = rollLegOriginalCred(a, pata);
-  const pc_share  = legInfo ? legInfo.pcShare : premiumStoredToPoints(a.pCredito, a.contracts||1);
+  // En un roll parcial nunca se usa la prima total como sustituto de la pata.
+  const legInfo   = rollSelectedCredit(a, pata);
   const pcl_share = parseFloat(document.getElementById('roll_pcl').value)||0;  // $/share
   const comiCl    = parseFloat(document.getElementById('roll_comi_close').value)||0;
   const comiOp    = parseFloat(document.getElementById('roll_comi_open').value)||0;
@@ -10496,6 +10582,14 @@ async function confirmRoll(){
   const newCredTotal = parseFloat(document.getElementById('roll_newcred').value)||0;
   const newCred_share = premiumTotalPointsToShare(newCredTotal, nextCtr);
 
+  if(!legInfo){toast('Introduce la prima original de la pata seleccionada.','red');return;}
+  const originalTotal=premiumStoredToPoints(a.pCredito,ctr)-Math.abs(premiumStoredToPoints(a.pDebito,ctr));
+  const remainingCredit=+(originalTotal-legInfo.pcShare).toFixed(6);
+  const commissionOverride=document.getElementById('roll_comi_original')?.value?.trim();
+  if(commissionOverride && (!Number.isFinite(Number(commissionOverride))||Number(commissionOverride)<0||Number(commissionOverride)>(Number(a.comi)||0))){
+    toast('La comisión original de la pata debe estar entre 0 y la comisión total original.','red');return;
+  }
+
   if(!cierre){ toast('Introduce la fecha de cierre.', 'red'); return; }
   if(!newExp){ toast('Introduce la nueva expiración.', 'red'); return; }
   if(document.getElementById('roll_pcl').value==='' || !Number.isFinite(pcl_share) || pcl_share<0){
@@ -10508,10 +10602,7 @@ async function confirmRoll(){
     toast('Para añadir contratos, haz un roll completo. En rolls parciales solo se cambia la pata seleccionada.', 'red');
     return;
   }
-  if(pata!=='todo' && !legInfo){
-    toast('Faltan las primas de todas las patas seleccionadas. Complétalas en la posición antes de registrar este roll parcial.','red');
-    return;
-  }
+  if([comiCl,comiOp].some(v=>!Number.isFinite(v)||v<0)){toast('Revisa las comisiones del roll.','red');return;}
   _rollSubmitting = true;
 
   // 1. Create HIST entry for closed leg
@@ -10519,9 +10610,12 @@ async function confirmRoll(){
   const closeResult=rollClosedResult(a,pata,legInfo,pcl_share,ctr,comiCl);
   const pnlClose=closeResult.pnl;
   const tpClose=closeResult.tp;
-  const openD      = a.apertura || null;
+  const openingDebit=pata==='todo'?_stratDirectionOf(newStrat)==='debit':closeResult.debit;
+  const rollGross=((openingDebit?-1:1)*newCred_share*nextCtr+(closeResult.debit?1:-1)*pcl_share*ctr)*(a.mult||100);
+  const selectedMeta=pata!=='todo'&&rollCreditsValid(a)?a.rollCredits?.[pata]:null;
+  const openD      = selectedMeta?.apertura||a.apertura||null;
   const closeD     = cierre || localISODate();
-  const expD       = a.exp || null;
+  const expD       = selectedMeta?.exp||a.exp||null;
   const dteIni     = (expD&&openD) ? optionDTE(expD, openD) : null;
   const tOp        = (openD&&closeD) ? calendarDaysBetween(openD, closeD) : null;
 
@@ -10536,16 +10630,16 @@ async function confirmRoll(){
     id:          Date.now(),
     idOp:        String(a.idOp||''),
     activo:      a.activo,
-    strat:       a.strat,
+    strat:       pata==='todo'?a.strat:({'put':'NP','pcs':'PCS','ccs':'CCS'}[pata]||a.strat),
     contracts:   ctr,
-    apertura:    a.apertura||'',
-    exp:         a.exp||'',
+    apertura:    openD||'',
+    exp:         expD||'',
     cierre:      cierre,
-    maxRisk:     a.maxRisk||null,
+    maxRisk:     pata==='todo'?(a.maxRisk||null):null,
     delta:       a.delta||null,
     iv:          a.iv||null,
     ivr:         a.ivr||null,
-    pCredito:    pcredHist_storage,  // crédito de la pata rolada (si hay legs) o total
+    pCredito:    pcredHist_storage,
     pDebito:     0,
     pCierre:     pcl_storage,        // /100 para coincidir con pCredito
     comi:        closeResult.comiOpen+comiCl,
@@ -10553,14 +10647,14 @@ async function confirmRoll(){
     comiClose:   comiCl,
     mult:        a.mult||100,
     entryDirection:closeResult.debit?'debit':'credit',
-    nota:        '',
+    nota:        nota||'',
     pNetoOvr:    parseFloat(pNetoOvrPrima.toFixed(4)),
     totalNetoOvr:parseFloat(totalNetoOvrPrima.toFixed(4)),
-    profitOpOvr: a.maxRisk ? parseFloat(profitPctToOverrideStorage(pnlClose/a.maxRisk*100).toFixed(2)) : null,
+    profitOpOvr: pata==='todo'&&a.maxRisk ? parseFloat(profitPctToOverrideStorage(pnlClose/a.maxRisk*100).toFixed(2)) : null,
     tpOvr:       parseFloat(tpClose.toFixed(2)),
     dteIni:      dteIni,
     tiempoOp:    tOp,
-    stratGroup:  pata !== 'todo' ? 'LEG_ROLL' : (a.strat||'NP'),
+    stratGroup:  pata !== 'todo' ? (a.originalStrat||a.strat||'NP') : (a.strat||'NP'),
     // Marcadores de roll parcial — útiles para auditoría
     rollPata:    pata !== 'todo' ? pata : null,
     parentIdOp:  pata !== 'todo' ? String(a.idOp||'') : null,
@@ -10568,13 +10662,18 @@ async function confirmRoll(){
     // propagamos el strat original (preservado en a.originalStrat). Si no,
     // capturamos a.strat por primera vez para futuros eventos.
     originalStrat: (pata !== 'todo') ? (a.originalStrat || a.strat || '') : null,
-    isPartialClose: pata !== 'todo' ? true : false
+    isPartialClose: pata !== 'todo' ? true : false,
+    rollAccounting:{selectedOriginal:legInfo.pcShare,remainingOriginal:remainingCredit,newPremium:newCred_share,
+      grossClosed:+closeResult.gross.toFixed(2),netClosed:+pnlClose.toFixed(2),grossRoll:+rollGross.toFixed(2),
+      netRoll:+(rollGross-comiCl-comiOp).toFixed(2),
+      originalCommission:closeResult.comiOpen,originalCommissionEstimated:closeResult.commission.estimated,
+      originalCommissionSource:closeResult.commission.detail,closeCommission:comiCl,openCommission:comiOp}
   };
   // Persistir originalStrat en la posición activa la primera vez que se hace
   // un roll parcial, igual que en confirmCloseLeg. Así los siguientes
   // eventos (rolls, cierres) lo propagan automáticamente.
   const firstOriginalStrat = pata !== 'todo' && !a.originalStrat ? a.strat || '' : a.originalStrat;
-  if(Array.isArray(a.legs) && a.legs.length){
+  if(legInfo.source==='patas' && Array.isArray(a.legs) && a.legs.length){
     histEntry.legs=structuredClone(pata==='todo'?a.legs:a.legs.filter(l=>legInfo.kinds.includes(l.kind)));
   }
 
@@ -10587,18 +10686,16 @@ async function confirmRoll(){
   //   se reconstruyen para que sigan ayudando al importador de precios.
   const newCred_storage = premiumTotalToStorage(newCred_share, nextCtr);
   let nextLegs = a.legs;
-  let nextPCredito = newCred_storage;
+  let nextPCredito = pata==='todo'?newCred_storage:premiumTotalToStorage(+(remainingCredit+newCred_share).toFixed(6),nextCtr);
   let nextComiOpen = Math.max(0,(parseFloat(a.comi)||0)-closeResult.comiOpen)+comiOp;
-  if(legInfo && Array.isArray(a.legs) && a.legs.length){
+  if(pata!=='todo' && legInfo.source==='patas' && Array.isArray(a.legs) && a.legs.length){
     // Roll parcial CON match en legs: quitamos las patas roladas, sumamos
     // el resto + newCred. Las supervivientes mantienen sus datos.
     const killSet = new Set(legInfo.kinds);
     const survivors = a.legs.filter(l => !killSet.has(l.kind)).map(l=>({...l,exp:l.exp||a.exp}));
     const replacements = rollBuildReplacementLegs(a.legs, legInfo, newCred_share, newStrike, comiOp, newExp);
-    const survivCred = legsSumCredit(survivors);
     nextLegs = survivors.concat(replacements);
     if(!nextLegs.length) nextLegs = undefined;
-    nextPCredito = premiumTotalToStorage((survivCred || 0) + newCred_share, nextCtr);
   } else if(pata === 'todo'){
     // Roll completo: la posición es nueva, pero si había patas las mantenemos
     // reconstruidas para que el importador de precios no pierda la referencia.
@@ -10609,28 +10706,44 @@ async function confirmRoll(){
     } else {
       nextLegs = undefined;
     }
-  } else if(Array.isArray(a.legs) && a.legs.length){
+  } else if(pata!=='todo' && Array.isArray(a.legs) && a.legs.length){
     // Roll parcial SIN match en legs (p.ej. selector 'ala_inf' del BWB que no
     // mapea 1:1, o usuario no rellenó la pata específica): los legs viejos
     // probablemente ya no reflejan la posición tras el roll → limpiar para
     // evitar datos zombi. El usuario puede re-añadir detalle desde edición.
-    nextLegs = undefined;
+    nextLegs = a.legs.filter(l=>!legInfo.kinds?.includes(l.kind)).map(l=>({...l,exp:l.exp||a.exp}));
+    if(!nextLegs.length)nextLegs=undefined;
   }
+
+  const rollCredits=pata==='todo'?{}:structuredClone(a.rollCredits||{});
+  if(pata!=='todo'){
+    const counterpart=rollOppositePart(a.strat,pata);
+    if(counterpart&&!rollCredits[counterpart])rollCredits[counterpart]={premium:remainingCredit,
+      comiOpen:+Math.max(0,(parseFloat(a.comi)||0)-closeResult.comiOpen).toFixed(2),
+      estimatedCommission:closeResult.commission.estimated,apertura:a.apertura,exp:a.exp,strike:a.strike};
+    rollCredits[pata]={premium:newCred_share,comiOpen:comiOp,estimatedCommission:false,
+      apertura:cierre,exp:newExp,strike:newStrike||a.strike};
+  }
+  const activeExp=pata==='todo'?newExp:
+    [newExp,...Object.entries(rollCredits).filter(([part])=>part!==pata).map(([,v])=>v.exp||a.exp)].filter(Boolean).sort()[0];
 
   const updatedActiva = Object.assign({}, a, {
     apertura:     pata==='todo'?cierre:a.apertura,
-    exp:          pata==='todo'?newExp:([...(nextLegs||[])].map(l=>l.exp||a.exp).filter(Boolean).sort()[0]||newExp),
-    strat:        newStrat,
+    exp:          activeExp||newExp,
+    strat:        pata==='todo'?newStrat:a.strat,
     contracts:    nextCtr,
     pCredito:     nextPCredito,
     priceCurrent: null,
-    strike:       newStrike || a.strike,
+    strike:       pata==='todo'?(newStrike||a.strike):a.strike,
     delta:        newDelta,
     iv:           newIv,
     ivr:          newIvr,
-    nota:         nota,
+    nota:         pata==='todo'?nota:(nota?[a.nota,nota].filter(Boolean).join(' · '):a.nota),
     comi:         nextComiOpen,
     legs:         nextLegs,
+    rollCredits:  rollCredits,
+    rollCreditsTotal:nextPCredito,
+    rollCreditsContracts:nextCtr,
     ...(firstOriginalStrat ? {originalStrat:firstOriginalStrat} : {})
   });
   const nextHist = [histEntry, ...HIST];
@@ -10751,6 +10864,21 @@ function _initCsvDragDrop(){
 }
 </script>
 
+<style>
+/* Formularios de operaciones: misma escala de lectura que el panel principal. */
+#rollOverlay > div { width:min(620px,calc(100vw - 24px)) !important; padding:22px !important; box-shadow:0 24px 80px #000b; }
+#rollOverlay label, #actModal label, #actCloseModal label, #actLegCloseModal label { font-family:Inter,system-ui,sans-serif !important; font-size:12px !important; line-height:1.35; color:#b9cbe0 !important; }
+#rollOverlay input, #rollOverlay select, #actModal input, #actModal select, #actCloseModal input, #actLegCloseModal input { font-family:Inter,system-ui,sans-serif !important; font-size:13px !important; min-height:36px; color:#eef6ff !important; }
+#rollOverlay button, #actModal button, #actCloseModal button, #actLegCloseModal button { font-family:Inter,system-ui,sans-serif !important; font-size:12px !important; min-height:34px; }
+#roll_pata_btns button { padding:7px 11px !important; }
+#roll_pata_hint, #roll_original_source, #roll_comi_source { font-size:11px !important; line-height:1.4; }
+#rollPreview > div { border:1px solid #29405d; background:#101e30; border-radius:5px; padding:8px 10px; min-width:0; }
+#rollPreview span { display:block; color:#a6bfd9; font:11px Inter,system-ui,sans-serif; line-height:1.35; }
+#rollPreview strong { display:block; color:#f1f7ff; font:700 15px Inter,system-ui,sans-serif; margin-top:4px; }
+#roll_prev_status { font:11px Inter,system-ui,sans-serif; }
+#rollOverlay [hidden] { display:none !important; }
+@media(max-width:600px){ #rollOverlay>div{padding:14px !important;max-height:96vh !important} #rollPreview{gap:6px !important} #rollPreview>div{padding:7px} #rollPreview strong{font-size:13px} }
+</style>
 <!-- ROLL MODAL -->
 <div id="rollOverlay" style="display:none;position:fixed;inset:0;background:#000000cc;z-index:9000;align-items:center;justify-content:center">
   <div style="background:#0d1117;border:1px solid #1e2d3d;border-radius:8px;padding:20px;width:520px;max-height:90vh;overflow-y:auto">
@@ -10764,6 +10892,18 @@ function _initCsvDragDrop(){
       <div style="font-family:'Courier New',monospace;font-size:8px;color:#5a7a9a;margin-bottom:6px;text-transform:uppercase;letter-spacing:.5px">¿Qué pata estás rolando?</div>
       <div id="roll_pata_btns" style="display:flex;flex-wrap:wrap;gap:6px"></div>
       <div id="roll_pata_hint" style="font-family:'Courier New',monospace;font-size:8px;color:#2a4a6a;margin-top:6px"></div>
+    </div>
+
+    <div id="roll_original_box" hidden style="margin-bottom:14px;padding:12px;background:#102038;border:1px solid #3b82f6;border-radius:6px">
+      <label for="roll_original_premium" style="display:block;color:#e5f1ff;font-weight:700;margin-bottom:6px">Prima original de la pata seleccionada</label>
+      <input type="number" id="roll_original_premium" step="0.01" inputmode="decimal" placeholder="Prima unitaria; ejemplo: 5.00" oninput="rollCalc()" style="width:100%;background:#08111e;border:1px solid #5b86bd;color:#f5faff;padding:9px;border-radius:5px">
+      <small style="display:block;color:#a6bfd9;margin-top:6px">Introduce la prima original que cobraste por esta pata. Es necesaria para calcular correctamente su resultado realizado. Para un spread, introduce su crédito neto.</small>
+    </div>
+    <div id="roll_original_source" style="color:#9fc4ec;margin-bottom:8px"></div>
+    <div id="roll_commission_box" hidden style="margin-bottom:14px">
+      <label for="roll_comi_original" style="display:block;color:#cbd9eb;margin-bottom:5px">Comisión original de esta pata ($, opcional)</label>
+      <input type="number" id="roll_comi_original" min="0" step="0.01" inputmode="decimal" placeholder="Dejar vacío para reparto estimado" oninput="rollCalc()" style="width:100%;background:#08111e;border:1px solid #354b66;color:#f5faff;padding:8px;border-radius:5px">
+      <small id="roll_comi_source" style="display:block;color:#a6bfd9;margin-top:5px"></small>
     </div>
 
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px">
@@ -10831,10 +10971,16 @@ function _initCsvDragDrop(){
     </div>
 
     <!-- Preview -->
-    <div id="rollPreview" style="background:#070b10;border:1px solid #1e2d3d;border-radius:4px;padding:10px;margin-bottom:14px;font-family:'Courier New',monospace;font-size:9px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
-      <div><span style="color:#2a4a6a;display:block">P&L pata cerrada</span><span id="roll_prev_close" style="color:#c9d1d9">—</span></div>
-      <div><span style="color:#2a4a6a;display:block">Crédito acum. ID</span><span id="roll_prev_accum" style="color:#4a9eff">—</span></div>
-      <div><span style="color:#2a4a6a;display:block">Coste neto roll</span><span id="roll_prev_net" style="color:#c9d1d9">—</span></div>
+    <div id="rollPreview" style="background:#0b1729;border:1px solid #304968;border-radius:6px;padding:12px;margin-bottom:14px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">
+      <div><span>P&L bruto parte cerrada</span><strong id="roll_prev_gross">—</strong></div>
+      <div><span>P&L neto parte cerrada</span><strong id="roll_prev_close">—</strong></div>
+      <div><span>Crédito bruto del roll</span><strong id="roll_prev_roll_gross">—</strong></div>
+      <div><span>Crédito neto del roll</span><strong id="roll_prev_net">—</strong></div>
+      <div><span>Prima original restante</span><strong id="roll_prev_remaining">—</strong></div>
+      <div><span>Prima nueva estructura abierta</span><strong id="roll_prev_open">—</strong></div>
+      <div><span>Prima bruta acumulada del ciclo</span><strong id="roll_prev_cycle">—</strong></div>
+      <div><span>P&L neto realizado del ID</span><strong id="roll_prev_accum">—</strong></div>
+      <p id="roll_prev_status" style="grid-column:1/-1;color:#a6bfd9;margin:2px 0 0;line-height:1.45"></p>
     </div>
 
     <div style="display:flex;gap:10px;justify-content:flex-end">

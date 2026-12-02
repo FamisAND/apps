@@ -19,18 +19,36 @@ test('a stale roll percentage cannot inflate the displayed ROI',()=>{
   assert.equal(entry.profitOpOvr,1000,'the stored history is untouched');
 });
 
-function closeFixture(rejectDraft=false){
+test('partial rolls count as one completed Jade Lizard idea in strategy statistics',()=>{
+  const source=section('function completedStrategyCycles(){','// ── HELPER: Profit Factor');
+  const history=[
+    {idOp:'187',activo:'NG',strat:'NP',originalStrat:'JL',cierre:'2026-12-01',totalNeto:1.9368,isPartialClose:true},
+    {idOp:'187',activo:'NG',strat:'NP',originalStrat:'JL',cierre:'2026-12-05',totalNeto:2.7384,isPartialClose:true},
+    {idOp:'187',activo:'NG',strat:'JL',cierre:'2026-12-10',totalNeto:8.5136,maxRisk:1500}
+  ];
+  const env={HIST:history,ACTIVAS:[{idOp:'187',activo:'NG'}],computeEntry:e=>e};
+  const cycles=new Function('env',`with(env){${source};return completedStrategyCycles;}`)(env);
+  assert.equal(cycles().length,0,'an open cycle is not a completed trade idea');
+  env.ACTIVAS=[];
+  const [row]=cycles();
+  assert.equal(row.strat,'JL');assert.equal(row._legs,3);
+  assert.ok(Math.abs(row.totalNeto-13.1888)<1e-8);
+  assert.ok(Math.abs(row.profitOp*100-87.9253333333)<1e-8);
+  assert.deepEqual(history.map(e=>e.totalNeto),[1.9368,2.7384,8.5136]);
+});
+
+function closeFixture(rejectDraft=false,customPosition={},previous=[],customFields={}){
   const position={activo:'NG',idOp:'187',strat:'JL',contracts:1,
-    apertura:'2026-11-27',exp:'2026-12-28',maxRisk:1500,pCredito:0.067,comi:15.8,entryDirection:'credit'};
+    apertura:'2026-11-27',exp:'2026-12-28',maxRisk:1500,pCredito:0.067,comi:15.8,entryDirection:'credit',...customPosition};
   const fields={acm_pcierre:'0.05',acm_comi_close:'3',acm_cierre:'2026-12-01',
-    acm_pneto:'',acm_totalneto:'',acm_tp:'',acm_nota:''};
-  const drafts=[],values=new Map([['options',{ot_hist:[],ot_activas:[position],ot_cfg:{theme:'dark'}}]]);
+    acm_pneto:'',acm_totalneto:'',acm_tp:'',acm_nota:'',...customFields};
+  const drafts=[],values=new Map([['options',{ot_hist:previous,ot_activas:[position],ot_cfg:{theme:'dark'}}]]);
   const records={values,async setDraft(namespace,value){
     if(rejectDraft)throw new Error('guardado pendiente');
     drafts.push(structuredClone(value));values.set(namespace,structuredClone(value));
   }};
   const notices=[];
-  const env={HIST:[],ACTIVAS:[position],_actCloseIdx:0,
+  const env={HIST:previous,ACTIVAS:[position],_actCloseIdx:0,
     console:{error(){},warn(){}},
     window:{FTRecords:records,FTSession:{dataMode:'records'}},FTRecords:records,
     GitHubSync:{async flush(){}},
@@ -59,6 +77,21 @@ test('closing a position checkpoints history and open positions together with ex
   assert.equal(f.drafts[0].ot_hist[0].pCredito,0.067);
   assert.equal(f.drafts[0].ot_activas.length,0);
   assert.deepEqual(f.drafts[0].ot_cfg,{theme:'dark'});
+});
+
+test('full close after two partial rolls preserves the ID and all realized rows',async()=>{
+  const previous=[
+    {id:2,idOp:'187',activo:'NG',strat:'NP',originalStrat:'JL',isPartialClose:true,totalNetoOvr:2.7384,cierre:'2026-12-05'},
+    {id:1,idOp:'187',activo:'NG',strat:'NP',originalStrat:'JL',isPartialClose:true,totalNetoOvr:1.9368,cierre:'2026-12-01'}
+  ];
+  const f=closeFixture(false,{pCredito:0.087,comi:15.64,originalStrat:'JL'},previous,
+    {acm_pcierre:'0',acm_comi_close:'3',acm_cierre:'2026-12-10'});
+  await f.confirmClosePosition();
+  const draft=f.drafts[0];
+  assert.equal(draft.ot_hist.length,3);assert.equal(draft.ot_activas.length,0);
+  assert.equal(draft.ot_hist[0].idOp,'187');assert.equal(draft.ot_hist[0].strat,'JL');
+  assert.equal(draft.ot_hist[0].originalStrat,'JL');assert.equal(draft.ot_hist[0].totalNetoOvr,8.5136);
+  assert.deepEqual(draft.ot_hist.slice(1),previous);
 });
 
 test('a rejected close leaves the position and history unchanged',async()=>{
