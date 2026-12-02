@@ -119,7 +119,13 @@ try{
   await window.FTSession.ready;
   bridge=new RecordBridge({session:()=>window.FTSession,onProgress:loadProgress});bridge.media=new RecordMedia(bridge);bridge.settings=new PrivateSettingsClient(bridge);window.FTRecords=bridge;
   bridge.exportDownload=async()=>download(await bridge.exportCopies(window.ghEditorSnapshot?.()||null));
-  await bridge.openAll({includeCatalog:file==='consulta.html'});
+  // Open only the data used by this screen. The home dashboard still needs
+  // every module; Patrimonio also needs Training for company valuation.
+  const needed=file==='patrimonio.html'?['patrimonio','training']
+    :file==='consulta.html'?['training_online','tob_menus_catalog']
+    :FILE_NAMESPACE[file]?[FILE_NAMESPACE[file]]:null;
+  if(needed){for(const namespace of needed)if(bridge.allowed(namespace))await bridge.open(namespace);}
+  else await bridge.openAll({includeCatalog:false});
   if(file==='consulta.html'&&bridge.allowed('training_online')){loadMessage('Comprobando configuracion de Consulta...');await bridge.settings.load();}
   bridge.installStorage(localStorage,Storage.prototype);
   window.addEventListener('beforeunload',event=>{if(bridge.pending()){event.preventDefault();event.returnValue='Hay cambios pendientes de confirmar';}});

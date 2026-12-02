@@ -1956,6 +1956,19 @@ let _hEditEntry = null;
 let _computedHist = null;  // cache for computeEntry results
 function _invalidateHistCache(){ _computedHist = null; }
 function histSave(){ try{ localStorage.setItem('ot_hist', JSON.stringify(HIST)); }catch(e){} }
+async function savePositionTransition(nextHist,nextActivas){
+  if(window.FTRecords && window.FTSession?.dataMode==='records'){
+    // Historial y activas son una sola decisión económica: conservar ambas
+    // vistas en el mismo borrador antes de cambiar la interfaz.
+    await FTRecords.setDraft('options', {...FTRecords.values.get('options'),ot_hist:nextHist,ot_activas:nextActivas});
+    HIST=nextHist;ACTIVAS=nextActivas;_invalidateHistCache();
+    try{await GitHubSync.flush();}
+    catch(error){error.localDraft=true;throw error;}
+  }else{
+    HIST=nextHist;ACTIVAS=nextActivas;_invalidateHistCache();
+    histSave();activasSave();
+  }
+}
 function histLoad(){
   try{
     const d=localStorage.getItem('ot_hist');
@@ -2128,15 +2141,13 @@ function computeEntry(e){
   // comi se introduce en $ reales, por eso se divide por 100 para llevarla a la misma escala.
   const totalNeto = e.totalNetoOvr != null ? e.totalNetoOvr :
     (_pNetoPerCtr!=null ? _pNetoPerCtr * contracts - (e.comi||0)/100 : null);
-  // ── Profit Op % = ROI REAL = totalNeto $ / maxRisk total × 100 ──
-  // Nunca capado — un spread puede perder >100% si se gestiona mal, o ganar más por roll, etc.
-  // NOTA: los profitOpOvr legacy del spreadsheet vienen multiplicados ×100 de más
-  // (fórmula histórica pNeto*10000/maxRisk). Los dividimos por 100 para alinear al ROI real.
+  // Derivar el ROI del resultado neto y el riesgo evita overrides antiguos
+  // guardados con escalas distintas (en especial tras un roll). El dato
+  // original se conserva; profitOp sigue en la escala interna del historial.
   const capitalComprometido = maxRisk != null ? maxRisk : null;
-  const profitOp = e.profitOpOvr != null ? (e.profitOpOvr / 100) :
-    (totalNeto != null && capitalComprometido && capitalComprometido>0)
-      ? (totalNeto / capitalComprometido * 100)
-      : null;
+  const profitOp = totalNeto != null && capitalComprometido>0
+    ? totalNeto / capitalComprometido * 100
+    : (e.profitOpOvr != null ? e.profitOpOvr / 100 : null);
   // ── Eficiencia Temporal (ET) ──
   // ET = TP% capturado − % tiempo consumido. Mide si capturaste prima
   // más rápido que el tiempo que dejaste pasar. Solo tiene sentido para
@@ -3055,7 +3066,7 @@ function saveEntry(){
   // Ovr stale y dejamos que computeEntry calcule en runtime con la fórmula
   // signed tradicional.
   const _dirIsExplicit = entry.entryDirection === 'debit' || entry.entryDirection === 'credit';
-  const _isPartialEdit = !!(_hEditEntry && _hEditEntry.isPartialClose);
+  const _isPartialEdit = !!(_hEditEntry && (_hEditEntry.isPartialClose || Array.isArray(_hEditEntry.closedLegs)));
   if(!_isPartialEdit && !_dirIsExplicit){
     delete entry.pNetoOvr;
     delete entry.totalNetoOvr;
@@ -3099,8 +3110,8 @@ function saveEntry(){
   // porque el modal NO los expone como inputs (vienen del flujo de cerrar
   // pata). Sin esto, editar y guardar perdería esos campos y el aggregator
   // ya no podría excluir la entrada de las stats de la estrategia padre.
-  if(_hEditEntry && _hEditEntry.isPartialClose){
-    entry.isPartialClose = true;
+  if(_hEditEntry && (_hEditEntry.isPartialClose || Array.isArray(_hEditEntry.closedLegs))){
+    entry.isPartialClose = !!_hEditEntry.isPartialClose;
     if(_hEditEntry.isLong != null)    entry.isLong         = _hEditEntry.isLong;
     if(_hEditEntry.legClose)          entry.legClose       = _hEditEntry.legClose;
     if(_hEditEntry.parentStrat)       entry.parentStrat    = _hEditEntry.parentStrat;
@@ -3249,7 +3260,7 @@ function premiumActiveToHistStorage(stored, contracts){
 }
 function profitPctToOverrideStorage(pct){
   const p = parseFloat(pct);
-  return Number.isFinite(p) ? p * 100 : null;
+  return Number.isFinite(p) ? p : null;
 }
 
 function togglePnlDesglose(){
@@ -5171,6 +5182,8 @@ function buildActCard(a, idx, today){
   const _sLabels={NP:'Naked Put',PCS:'Put Credit Spread',CC:'Covered Call',ACC:'Acciones',CCS:'Call Credit Spread',DPS:'Diagonal Put Spread',BWB:'Broken Wing Butterfly',JL:'Jade Lizard',IC:'Iron Condor','0DTE':'0DTE','112':'112'};
   const stratLabel=_sLabels[strat]||strat;
   const stratGroup=a.strat||'NP';
+  const expiries=[...new Set((a.legs||[]).map(l=>l.exp||a.exp).filter(Boolean))].sort();
+  const expiryText=expiries.length>1?expiries.join(' / '):(a.exp||'—');
 
   // DTE calculation
   const exp   = a.exp || null;
@@ -5396,7 +5409,7 @@ function buildActCard(a, idx, today){
     ` : `
     <div class="act-grid">
       <div class="act-kv"><span class="act-k">Apertura</span><span class="act-v">${a.apertura||'—'}</span></div>
-      <div class="act-kv"><span class="act-k">Vencimiento</span><span class="act-v">${a.exp||'—'}</span></div>
+      <div class="act-kv"><span class="act-k">${expiries.length>1?'Vencimientos':'Vencimiento'}</span><span class="act-v">${esc(expiryText)}</span></div>
       ${a.strike?`<div class="act-kv"><span class="act-k">Strike</span><span class="act-v">${esc(String(a.strike))}</span></div>`:''}
       ${a.underlying!=null?`<div class="act-kv"><span class="act-k">Subyacente</span><span class="act-v">${a.underlying.toFixed(2)}</span></div>`:''}
       ${(a.underlying!=null&&a.strike&&parseFloat(a.strike)>0)?(() => {
@@ -5541,6 +5554,7 @@ function legsAdd(containerId, leg){
   const idx = container.children.length;
   const row = document.createElement('div');
   row.className = 'leg-row';
+  if(leg.exp)row.dataset.exp=leg.exp;
   row.style.cssText = 'display:grid;grid-template-columns:115px 80px 70px 80px 70px 24px;gap:5px;margin-bottom:5px;align-items:center;font-family:"Courier New",monospace;font-size:10px';
   row.innerHTML = `
     <select data-f="kind" style="background:#0a0e14;border:1px solid #1e2d3d;color:#c9d1d9;font-family:inherit;font-size:10px;padding:4px;border-radius:3px;outline:none">
@@ -5824,6 +5838,7 @@ function legsRead(containerId){
   const out = [];
   rows.forEach(row => {
     const leg = {};
+    if(row.dataset.exp)leg.exp=row.dataset.exp;
     row.querySelectorAll('[data-f]').forEach(input => {
       const k = input.dataset.f;
       const v = input.value.trim();
@@ -6906,7 +6921,7 @@ function saveActPosition(){
     contracts:+document.getElementById('am_contracts').value||1,
     apertura: document.getElementById('am_apertura').value,
     exp:      document.getElementById('am_exp').value,
-    strike:   '',  // Removed from modal — reference only
+    strike:   _actEditIdx!=null ? (ACTIVAS[_actEditIdx].strike||'') : '',
     maxRisk:  +document.getElementById('am_maxrisk').value||null,
     pCredito: document.getElementById('am_pcred').value
       ? premiumTotalToStorage(document.getElementById('am_pcred').value, +document.getElementById('am_contracts').value||1)
@@ -6943,10 +6958,13 @@ function saveActPosition(){
   if(_legs) a.legs = _legs;
   if(!a.activo){ toast('Introduce el activo', 'red'); return; }
   if(_actEditIdx!=null){
-    // Preserve image and priceCurrent from existing entry
+    // La edición sólo cambia los campos del formulario: conservar el rastro
+    // de rolls y cierres parciales que no aparece en este formulario.
     const _old = ACTIVAS[_actEditIdx];
     if(_old) a.priceCurrent = _old.priceCurrent ?? null;
-    ACTIVAS[_actEditIdx] = a;
+    const updated={..._old,...a,stratGroup:strat};
+    if(!_legs)delete updated.legs;
+    ACTIVAS[_actEditIdx] = updated;
   } else {
     ACTIVAS.unshift(a);
   }
@@ -7094,24 +7112,32 @@ function updateCloseCalc(){
   document.getElementById('acm_tp').value         = tp.toFixed(2);
 }
 function closeActCloseModal(){ document.getElementById('actCloseModal').classList.remove('on'); }
-function confirmClosePosition(){
-  try { return _confirmClosePositionImpl(); }
+let _closeSubmitting=false;
+async function confirmClosePosition(){
+  if(_closeSubmitting)return;
+  _closeSubmitting=true;
+  try { await _confirmClosePositionImpl(); }
   catch(err){
     // Cualquier excepción aquí dejaba el botón "muerto" (la modal se queda
     // abierta sin feedback). Ahora la capturamos: el toast te dice qué
     // pasó y queda registrada en consola con stack trace.
     console.error('[confirmClosePosition] FALLO:', err);
-    if(typeof toast === 'function'){
+    if(err.localDraft){
+      closeActCloseModal();renderActivas();renderDash();
+      toast('Cierre conservado localmente, pendiente de confirmar. Revisa los guardados: '+err.message,'red');
+    }else if(typeof toast === 'function'){
       toast('⚠ Error al cerrar: '+(err && err.message ? err.message : err), 'red');
     } else {
       alert('Error al cerrar: '+(err && err.message ? err.message : err));
     }
   }
+  finally{_closeSubmitting=false;}
 }
-function _confirmClosePositionImpl(){
+async function _confirmClosePositionImpl(){
   if(_actCloseIdx==null){ console.warn('[confirmClosePosition] _actCloseIdx es null'); return; }
   const a = ACTIVAS[_actCloseIdx];
   if(!a){ throw new Error('No encuentro la posición activa (índice '+_actCloseIdx+')'); }
+  if(document.getElementById('acm_pcierre').value==='')throw new Error('Introduce el precio de cierre, incluso si es 0.');
   // Dirección — mismas reglas que updateCloseCalc.
   const isLong = _entryIsLong(a);
   // Magnitudes en $/share. Math.abs robusto al signo del input.
@@ -7123,10 +7149,11 @@ function _confirmClosePositionImpl(){
   const pcl_storage = premiumPointsToHistStorage(+document.getElementById('acm_pcierre').value||0);
   // Comisiones: apertura ya estaba en a.comi, cierre la introduce el usuario.
   const comiOpen  = +(a.comi||0);
-  const comiClose = +document.getElementById('acm_comi_close').value||1.24;
+  const comiCloseRaw = +document.getElementById('acm_comi_close').value;
+  const comiClose = Number.isFinite(comiCloseRaw) && comiCloseRaw>=0 ? comiCloseRaw : 1.24;
   const comi      = comiOpen + comiClose;
   const ctr   = a.contracts||1;
-  const cierre= document.getElementById('acm_cierre').value;
+  const cierre= document.getElementById('acm_cierre').value||localISODate();
   // pneto y totalneto fallback direction-aware (en caso de que los hidden
   // estén vacíos por algún motivo). Mismo cálculo que updateCloseCalc.
   const primaApertura = isLong ? (pc_share + pd_share) : (pc_share - pd_share);
@@ -7175,9 +7202,11 @@ function _confirmClosePositionImpl(){
     comi:      comi,              // legacy: total para compatibilidad
     comiOpen:  comiOpen,          // sistema nuevo: split apertura
     comiClose: comiClose,         // sistema nuevo: split cierre
+    mult:       a.mult||100,
+    ...(a.entryDirection ? {entryDirection:a.entryDirection} : {}),
     nota:      notaClose || a.nota || '',
-    pNetoOvr:  parseFloat(pneto.toFixed(2)),
-    totalNetoOvr: parseFloat(totalneto.toFixed(2)),
+    pNetoOvr:  parseFloat(pneto.toFixed(4)),
+    totalNetoOvr: parseFloat(totalneto.toFixed(4)),
     // profitOpOvr se guarda en la escala legacy que computeEntry espera.
     profitOpOvr: a.maxRisk ? parseFloat(profitPctToOverrideStorage(totalNetoFallback/a.maxRisk*100).toFixed(2)) : null,
     tpOvr:     parseFloat(tp.toFixed(2)),
@@ -7201,12 +7230,12 @@ function _confirmClosePositionImpl(){
   }
 
   // Add to HIST, remove from ACTIVAS
-  HIST.unshift(newHist);
-  histSave();
-  ACTIVAS.splice(_actCloseIdx,1);
-  activasSave();
+  const nextHist=[newHist,...HIST];
+  const nextActivas=ACTIVAS.filter((_,index)=>index!==_actCloseIdx);
+  await savePositionTransition(nextHist,nextActivas);
   closeActCloseModal();
   renderActivas();
+  renderDash();
   toast(`✔ ${a.activo} cerrada y añadida al Historial`);
 }
 
@@ -7421,6 +7450,12 @@ function _alcmReadSelectedLegs(){
   });
   return out;
 }
+function legCloseOpeningCommission(a,closed){
+  if(!_alcmHasLegs || !closed.length)return 0;
+  const opening=Math.max(0,parseFloat(a.comi)||0);
+  const listed=closed.reduce((sum,l)=>sum+(Number.isFinite(l.comi_open)?Math.max(0,l.comi_open):0),0);
+  return Math.min(opening,listed>0?listed:opening*closed.length/(a.legs?.length||closed.length));
+}
 
 // Recálculo del preview + combo detectado + autodefault de "estrategia que queda".
 function _alcmUpdatePreview(){
@@ -7496,19 +7531,24 @@ function _alcmUpdatePreview(){
     const diff = l.isShort ? (l.prima_open - l.prima_close) : (l.prima_close - l.prima_open);
     totalDiffPts += diff;
   });
-  const totalNeto = totalDiffPts * mult * ctr - comi;
+  const totalComi=comi+legCloseOpeningCommission(a,validClosed);
+  const totalNeto = totalDiffPts * mult * ctr - totalComi;
   const col  = totalNeto >= 0 ? '#3fb68b' : '#f04545';
   const sign = totalNeto >= 0 ? '+' : '';
   previewEl.innerHTML = `
     <div style="font-size:16px;color:${col}">${sign}$${totalNeto.toFixed(2)}</div>
-    <div style="font-size:9px;color:#5a7a9a;font-weight:400;margin-top:3px">${totalDiffPts.toFixed(2)} pts × ${mult} × ${ctr} − $${comi.toFixed(2)} comi</div>`;
+    <div style="font-size:9px;color:#5a7a9a;font-weight:400;margin-top:3px">${totalDiffPts.toFixed(2)} pts × ${mult} × ${ctr} − $${totalComi.toFixed(2)} comi</div>`;
 }
 
 function closeActLegCloseModal(){ document.getElementById('actLegCloseModal').classList.remove('on'); }
 
-function confirmCloseLegs(){
+let _legCloseSubmitting=false;
+async function confirmCloseLegs(){
+  if(_legCloseSubmitting)return;
+  _legCloseSubmitting=true;
+  try{
   if(_actLegCloseIdx == null) return;
-  const a = ACTIVAS[_actLegCloseIdx];
+  const a = structuredClone(ACTIVAS[_actLegCloseIdx]);
   if(!a) return;
   const fecha_leg = document.getElementById('alcm_fecha_leg').value || localISODate();
   const comi_leg  = +document.getElementById('alcm_comi_leg').value || 0;
@@ -7533,8 +7573,10 @@ function confirmCloseLegs(){
     const kindMap  = { SC:'short_call', SP:'short_put', LC:'long_call', LP:'long_put' };
     const kind     = kindMap[legType] || null;
     const pcred    = +document.getElementById('alcm_pcred_leg').value || 0;
-    const pcl      = +document.getElementById('alcm_pclose_leg').value || 0;
+    const pclRaw   = document.getElementById('alcm_pclose_leg').value;
+    const pcl      = +pclRaw;
     if(pcred <= 0){ alert('Falta el crédito/coste original de la pata'); return; }
+    if(pclRaw==='' || !Number.isFinite(pcl) || pcl<0){ alert('Introduce el precio de cierre de la pata, incluso si es 0.'); return; }
     closed = [{
       kind: kind || 'other', strike: null,
       prima_open: pcred, prima_close: pcl,
@@ -7549,7 +7591,12 @@ function confirmCloseLegs(){
     const diff = l.isShort ? (l.prima_open - l.prima_close) : (l.prima_close - l.prima_open);
     totalDiffPts += diff;
   });
-  const totalNeto = totalDiffPts * mult * ctr - comi_leg;
+  // La comisión de apertura de la pata cerrada sale de la activa y pasa al
+  // resultado realizado; la comisión de las patas supervivientes permanece.
+  const openingCommission = Math.max(0,parseFloat(a.comi)||0);
+  const closedOpenComi = legCloseOpeningCommission(a,closed);
+  const totalComi = comi_leg + closedOpenComi;
+  const totalNeto = totalDiffPts * mult * ctr - totalComi;
   const totalOpenPts = closed.reduce((s,l)=>s + Math.abs(l.prima_open), 0);
   const tpRatioRaw = totalOpenPts > 0 ? totalDiffPts / totalOpenPts : 0;
   const tpRatio = Math.min(1, Math.max(-1, tpRatioRaw));
@@ -7557,6 +7604,7 @@ function confirmCloseLegs(){
   // Combo cerrado y restante
   const closedComboCode = _detectStratFromLegs(closed);
   const closedLegsLbl   = closed.map(l => `${LEG_KIND_LABEL[l.kind]||l.kind}${l.strike!=null?' '+l.strike:''}`).join(' + ');
+  const fullyClosed = _alcmHasLegs && closed.length === a.legs.length;
 
   // Preservar originalStrat
   if(!a.originalStrat) a.originalStrat = a.strat || '';
@@ -7583,12 +7631,12 @@ function confirmCloseLegs(){
     idOp:       String(a.idOp||''),
     activo:     a.activo,
     strat:      a.strat,
-    stratGroup: 'LEG_CLOSE',
+    stratGroup: fullyClosed ? (a.strat||'NP') : 'LEG_CLOSE',
     contracts:  ctr,
     apertura:   a.apertura||'',
     exp:        a.exp||'',
     cierre:     fecha_leg,
-    maxRisk:    null,
+    maxRisk:    fullyClosed ? (a.maxRisk||null) : null,
     delta:      closed.length===1 && closed[0].delta!=null ? closed[0].delta : (a.delta||null),
     iv:         a.iv||null,
     ivr:        a.ivr||null,
@@ -7596,7 +7644,7 @@ function confirmCloseLegs(){
     pCredito:   parseFloat((Math.abs(totalOpenSigned)/100).toFixed(6)) * Math.sign(totalOpenSigned || 1),
     pDebito:    0,
     pCierre:    parseFloat((Math.abs(totalCloseSigned)/100).toFixed(6)) * Math.sign(totalCloseSigned || 1),
-    comi:       comi_leg, comiOpen: 0, comiClose: comi_leg,
+    comi:       totalComi, comiOpen: closedOpenComi, comiClose: comi_leg,
     mult:       mult,
     entryDirection: closedEntryDir,
     nota:       (`🪓 PATA${closed.length>1?'S':''} CERRADA${closed.length>1?'S':''} (${_stratPretty(closedComboCode)} · ${closedLegsLbl}). ` + nota_leg).trim(),
@@ -7618,12 +7666,9 @@ function confirmCloseLegs(){
     parentIdOp:     String(a.idOp||''),
     parentStrat:    a.strat||'',
     originalStrat:  originalStrat,
-    isPartialClose: true,
+    isPartialClose: !fullyClosed,
     isLong:         isLongFlag
   };
-  HIST.unshift(histEntry);
-  histSave();
-
   // ── Actualizar la posición activa ──
   if(_alcmHasLegs){
     // Quitar las patas cerradas del a.legs (por índice)
@@ -7655,6 +7700,7 @@ function confirmCloseLegs(){
   }
   a.strat     = newStrat;
   a.stratGroup = newStrat;
+  a.comi = Math.max(0,openingCommission-closedOpenComi);
   const stamp = `${_stratPretty(closedComboCode)} cerrad${closed.length>1?'as':'a'} ${fecha_leg} (${totalNeto>=0?'+':''}$${totalNeto.toFixed(2)})`;
   a.nota = (a.nota ? a.nota + ' · ' : '') + stamp;
   a.legCloseHistory = a.legCloseHistory || [];
@@ -7663,10 +7709,19 @@ function confirmCloseLegs(){
     legs: closed.map(l=>({kind:l.kind, strike:l.strike, prima_open:l.prima_open, prima_close:l.prima_close}))
   });
 
-  activasSave();
+  const nextHist=[histEntry,...HIST];
+  const nextActivas=fullyClosed
+    ? ACTIVAS.filter((_,index)=>index!==_actLegCloseIdx)
+    : ACTIVAS.map((item,index)=>index===_actLegCloseIdx?a:item);
+  await savePositionTransition(nextHist,nextActivas);
   closeActLegCloseModal();
   renderActivas();
-  toast(`🪓 ${_stratPretty(closedComboCode)} cerrad${closed.length>1?'as':'a'} — posición ahora es ${newStrat}`);
+  renderDash();
+  toast(`🪓 ${_stratPretty(closedComboCode)} cerrad${closed.length>1?'as':'a'} — ${fullyClosed?'posición cerrada':'posición ahora es '+newStrat}`);
+  }catch(error){
+    if(error.localDraft){closeActLegCloseModal();renderActivas();renderDash();toast('Cierre conservado localmente, pendiente de confirmar. Revisa los guardados: '+error.message,'red');}
+    else toast('Cierre sin guardar: '+error.message,'red');
+  }finally{_legCloseSubmitting=false;}
 }
 
 // Compat: el legacy llama a confirmCloseLeg (singular) — redirigir al nuevo.
@@ -10204,7 +10259,7 @@ function rollLegDefaultCloseCommission(a, pata){
   return parseFloat(a.comi || 0) || 1.24;
 }
 
-function rollBuildReplacementLegs(oldLegs, legInfo, newCredShare, newStrike, newOpenCommission){
+function rollBuildReplacementLegs(oldLegs, legInfo, newCredShare, newStrike, newOpenCommission, newExp){
   if(!legInfo || !Array.isArray(oldLegs) || !oldLegs.length) return [];
   const killSet = new Set(legInfo.kinds);
   const rolled = oldLegs.filter(l => l && killSet.has(l.kind));
@@ -10222,7 +10277,7 @@ function rollBuildReplacementLegs(oldLegs, legInfo, newCredShare, newStrike, new
     const isShort = String(l.kind || '').startsWith('short_');
     const rawPrima = Math.abs(parseFloat(l.prima) || 0);
     const prima = factor != null ? Math.abs(rawPrima * factor) : (ix === 0 && isShort ? Math.abs(newCredShare) : rawPrima);
-    const next = Object.assign({}, l, { prima: Number.isFinite(prima) ? +prima.toFixed(4) : l.prima });
+    const next = Object.assign({}, l, { prima: Number.isFinite(prima) ? +prima.toFixed(4) : l.prima, exp:newExp });
     if(comiEach != null) next.comi = +comiEach.toFixed(2);
     if(Number.isFinite(strikeNum) && rolled.length === 1) next.strike = strikeNum;
     return next;
@@ -10348,8 +10403,27 @@ function rollLegOriginalCred(a, pata){
       found++;
     });
   });
-  if(found === 0) return null;
+  if(found === 0 || kinds.some(k=>!a.legs.some(l=>l.kind===k && l.prima!=null))) return null;
   return { pcShare: net, kinds };
+}
+function rollOpeningCommission(a,pata,legInfo){
+  const original=Math.max(0,parseFloat(a.comi)||0);
+  if(pata==='todo')return original;
+  if(!legInfo || !Array.isArray(a.legs))return 0;
+  const rolled=a.legs.filter(l=>legInfo.kinds.includes(l.kind));
+  const listed=rolled.reduce((sum,l)=>sum+(Number.isFinite(parseFloat(l.comi))?Math.max(0,parseFloat(l.comi)):0),0);
+  return Math.min(original,listed>0?listed:original*rolled.length/a.legs.length);
+}
+function rollClosedResult(a,pata,legInfo,closePoints,contracts,closeCommission){
+  const rawOpen=legInfo ? legInfo.pcShare : premiumStoredToPoints(a.pCredito,contracts)-Math.abs(premiumStoredToPoints(a.pDebito,contracts));
+  const debit=rawOpen<0 || (pata==='todo' && _entryIsLong(a));
+  const openPoints=Math.abs(rawOpen);
+  const close=Math.abs(closePoints);
+  const comiOpen=rollOpeningCommission(a,pata,legInfo);
+  const diff=debit?close-openPoints:openPoints-close;
+  const pnl=diff*(a.mult||100)*contracts-comiOpen-closeCommission;
+  const tp=openPoints>0?Math.min(100,Math.max(-100,diff/openPoints*100)):0;
+  return {openPoints,pnl,tp,comiOpen,debit};
 }
 
 function rollCalc(){
@@ -10371,15 +10445,19 @@ function rollCalc(){
   const newCred_share = premiumTotalPointsToShare(newCredTotal, nextCtr);
 
   // P&L of leg being closed: ($/share × 100 shares × contratos) - comi
-  const pnlClose = (pc_share - pcl_share) * 100 * ctr - comiCl;
+  const pnlClose = rollClosedResult(a,pata,legInfo,pcl_share,ctr,comiCl).pnl;
 
   // Net cost/credit of the roll itself ($/share × 100 × contratos)
-  const rollNet  = newCred_share * 100 * nextCtr - comiCl - comiOp;
+  const mult=a.mult||100;
+  const nextDebit=_stratDirectionOf(document.getElementById('roll_strat')?.value||a.strat)==='debit';
+  const closeDebit=rollClosedResult(a,pata,legInfo,pcl_share,ctr,comiCl).debit;
+  const rollNet=(nextDebit?-1:1)*newCred_share*mult*nextCtr
+    +(closeDebit?1:-1)*pcl_share*mult*ctr-comiCl-comiOp;
 
   // Accumulated credit for the whole ID (closed legs + this close)
   // prevClosed viene en escala "prima" (totalNetoOvr histórico = pneto/100)
   const prevClosed = HIST.filter(h=>String(h.idOp)===String(a.idOp)&&h.activo===a.activo)
-    .reduce((s,h)=>s+(h.totalNetoOvr!=null?h.totalNetoOvr:0),0);
+    .reduce((s,h)=>s+(computeEntry(h).totalNeto||0),0);
   // accumAfter en $ reales
   const accumAfter = prevClosed * 100 + pnlClose;
 
@@ -10420,16 +10498,27 @@ async function confirmRoll(){
 
   if(!cierre){ toast('Introduce la fecha de cierre.', 'red'); return; }
   if(!newExp){ toast('Introduce la nueva expiración.', 'red'); return; }
+  if(document.getElementById('roll_pcl').value==='' || !Number.isFinite(pcl_share) || pcl_share<0){
+    toast('Introduce el precio de cierre de la posición anterior, incluso si es 0.','red');return;
+  }
+  if(document.getElementById('roll_newcred').value==='' || !Number.isFinite(newCred_share) || newCred_share<=0){
+    toast('Introduce la prima de apertura de la posición nueva.','red');return;
+  }
   if(addCtr > 0 && pata !== 'todo'){
     toast('Para añadir contratos, haz un roll completo. En rolls parciales solo se cambia la pata seleccionada.', 'red');
+    return;
+  }
+  if(pata!=='todo' && !legInfo){
+    toast('Faltan las primas de todas las patas seleccionadas. Complétalas en la posición antes de registrar este roll parcial.','red');
     return;
   }
   _rollSubmitting = true;
 
   // 1. Create HIST entry for closed leg
   // pnlClose en $ reales: ($/share × 100 × ctr) - comi
-  const pnlClose   = (pc_share - pcl_share) * 100 * ctr - comiCl;
-  const tpClose    = pc_share>0 ? Math.min(100,Math.max(-100,(pc_share-pcl_share)/pc_share*100)) : 0;
+  const closeResult=rollClosedResult(a,pata,legInfo,pcl_share,ctr,comiCl);
+  const pnlClose=closeResult.pnl;
+  const tpClose=closeResult.tp;
   const openD      = a.apertura || null;
   const closeD     = cierre || localISODate();
   const expD       = a.exp || null;
@@ -10437,10 +10526,10 @@ async function confirmRoll(){
   const tOp        = (openD&&closeD) ? calendarDaysBetween(openD, closeD) : null;
 
   const pcl_storage = premiumPointsToHistStorage(pcl_share);
-  const pcredHist_storage = premiumPointsToHistStorage(pc_share);
+  const pcredHist_storage = premiumPointsToHistStorage(closeResult.openPoints);
   // totalNetoOvr en escala "prima" (/100), pNetoOvr antes de comisiones.
   const totalNetoOvrPrima = pnlClose / 100;
-  const pNetoOvrPrima = (pc_share - pcl_share) * ctr;
+  const pNetoOvrPrima = (closeResult.debit ? pcl_share-closeResult.openPoints : closeResult.openPoints-pcl_share) * ctr;
 
   const pataLabelFull = pata !== 'todo' ? '-'+pata.toUpperCase() : '';
   const histEntry = {
@@ -10459,9 +10548,11 @@ async function confirmRoll(){
     pCredito:    pcredHist_storage,  // crédito de la pata rolada (si hay legs) o total
     pDebito:     0,
     pCierre:     pcl_storage,        // /100 para coincidir con pCredito
-    comi:        comiCl,
-    comiOpen:    0,
+    comi:        closeResult.comiOpen+comiCl,
+    comiOpen:    closeResult.comiOpen,
     comiClose:   comiCl,
+    mult:        a.mult||100,
+    entryDirection:closeResult.debit?'debit':'credit',
     nota:        '',
     pNetoOvr:    parseFloat(pNetoOvrPrima.toFixed(4)),
     totalNetoOvr:parseFloat(totalNetoOvrPrima.toFixed(4)),
@@ -10483,6 +10574,9 @@ async function confirmRoll(){
   // un roll parcial, igual que en confirmCloseLeg. Así los siguientes
   // eventos (rolls, cierres) lo propagan automáticamente.
   const firstOriginalStrat = pata !== 'todo' && !a.originalStrat ? a.strat || '' : a.originalStrat;
+  if(Array.isArray(a.legs) && a.legs.length){
+    histEntry.legs=structuredClone(pata==='todo'?a.legs:a.legs.filter(l=>legInfo.kinds.includes(l.kind)));
+  }
 
   // 2. Update the activa con la nueva pata.
   // Si fue un roll parcial CON detalle de legs: el nuevo a.pCredito = (créditos
@@ -10494,13 +10588,13 @@ async function confirmRoll(){
   const newCred_storage = premiumTotalToStorage(newCred_share, nextCtr);
   let nextLegs = a.legs;
   let nextPCredito = newCred_storage;
-  let nextComiOpen = comiOp;
+  let nextComiOpen = Math.max(0,(parseFloat(a.comi)||0)-closeResult.comiOpen)+comiOp;
   if(legInfo && Array.isArray(a.legs) && a.legs.length){
     // Roll parcial CON match en legs: quitamos las patas roladas, sumamos
     // el resto + newCred. Las supervivientes mantienen sus datos.
     const killSet = new Set(legInfo.kinds);
-    const survivors = a.legs.filter(l => !killSet.has(l.kind));
-    const replacements = rollBuildReplacementLegs(a.legs, legInfo, newCred_share, newStrike, comiOp);
+    const survivors = a.legs.filter(l => !killSet.has(l.kind)).map(l=>({...l,exp:l.exp||a.exp}));
+    const replacements = rollBuildReplacementLegs(a.legs, legInfo, newCred_share, newStrike, comiOp, newExp);
     const survivCred = legsSumCredit(survivors);
     nextLegs = survivors.concat(replacements);
     if(!nextLegs.length) nextLegs = undefined;
@@ -10510,7 +10604,7 @@ async function confirmRoll(){
     // reconstruidas para que el importador de precios no pierda la referencia.
     if(Array.isArray(a.legs) && a.legs.length){
       const allKinds = [...new Set(a.legs.map(l=>l && l.kind).filter(Boolean))];
-      const replacements = rollBuildReplacementLegs(a.legs, {kinds: allKinds}, newCred_share, newStrike, comiOp);
+      const replacements = rollBuildReplacementLegs(a.legs, {kinds: allKinds}, newCred_share, newStrike, comiOp, newExp);
       nextLegs = replacements.length ? replacements : undefined;
     } else {
       nextLegs = undefined;
@@ -10522,16 +10616,10 @@ async function confirmRoll(){
     // evitar datos zombi. El usuario puede re-añadir detalle desde edición.
     nextLegs = undefined;
   }
-  if(Array.isArray(nextLegs) && nextLegs.length){
-    const legComi = nextLegs
-      .map(l=>parseFloat(l && l.comi))
-      .filter(v=>Number.isFinite(v));
-    if(legComi.length) nextComiOpen = +legComi.reduce((s,v)=>s+v,0).toFixed(2);
-  }
 
   const updatedActiva = Object.assign({}, a, {
-    apertura:     cierre,
-    exp:          newExp,
+    apertura:     pata==='todo'?cierre:a.apertura,
+    exp:          pata==='todo'?newExp:([...(nextLegs||[])].map(l=>l.exp||a.exp).filter(Boolean).sort()[0]||newExp),
     strat:        newStrat,
     contracts:    nextCtr,
     pCredito:     nextPCredito,
