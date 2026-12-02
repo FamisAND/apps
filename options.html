@@ -10179,6 +10179,7 @@ function semaphoreClick(key){
 // ROLL TRACKER
 // ══════════════════════════════════════════════════════════════
 let _rollIdx = null;
+let _rollSubmitting = false;
 
 function premiumTotalPointsToShare(totalPoints, contracts){
   const t = parseFloat(totalPoints);
@@ -10391,8 +10392,9 @@ function rollCalc(){
     + (addCtr ? `<span style="color:${canAddCtr ? '#3a5468' : '#f0a500'};font-size:8px;display:block;margin-top:2px">${canAddCtr ? 'nueva posición: '+nextCtr+' contratos' : 'añadir contratos solo en roll completo'}</span>` : '');
 }
 
-function confirmRoll(){
-  if(_rollIdx==null) return;
+async function confirmRoll(){
+  if(_rollIdx==null || _rollSubmitting) return;
+  const rollIdx = _rollIdx;
   const a         = ACTIVAS[_rollIdx];
   const pata      = _getRollPata();
   // Crédito original: si la pata rolada coincide con detalle de a.legs, usamos
@@ -10422,6 +10424,7 @@ function confirmRoll(){
     toast('Para añadir contratos, haz un roll completo. En rolls parciales solo se cambia la pata seleccionada.', 'red');
     return;
   }
+  _rollSubmitting = true;
 
   // 1. Create HIST entry for closed leg
   // pnlClose en $ reales: ($/share × 100 × ctr) - comi
@@ -10479,10 +10482,7 @@ function confirmRoll(){
   // Persistir originalStrat en la posición activa la primera vez que se hace
   // un roll parcial, igual que en confirmCloseLeg. Así los siguientes
   // eventos (rolls, cierres) lo propagan automáticamente.
-  if(pata !== 'todo' && !a.originalStrat) a.originalStrat = a.strat || '';
-
-  HIST.unshift(histEntry);
-  histSave();
+  const firstOriginalStrat = pata !== 'todo' && !a.originalStrat ? a.strat || '' : a.originalStrat;
 
   // 2. Update the activa con la nueva pata.
   // Si fue un roll parcial CON detalle de legs: el nuevo a.pCredito = (créditos
@@ -10529,7 +10529,7 @@ function confirmRoll(){
     if(legComi.length) nextComiOpen = +legComi.reduce((s,v)=>s+v,0).toFixed(2);
   }
 
-  ACTIVAS[_rollIdx] = Object.assign({}, a, {
+  const updatedActiva = Object.assign({}, a, {
     apertura:     cierre,
     exp:          newExp,
     strat:        newStrat,
@@ -10542,11 +10542,34 @@ function confirmRoll(){
     ivr:          newIvr,
     nota:         nota,
     comi:         nextComiOpen,
-    legs:         nextLegs
+    legs:         nextLegs,
+    ...(firstOriginalStrat ? {originalStrat:firstOriginalStrat} : {})
   });
-  activasSave();
+  const nextHist = [histEntry, ...HIST];
+  const nextActivas = ACTIVAS.map((item,index)=>index===rollIdx?updatedActiva:item);
+  if(window.FTRecords && window.FTSession?.dataMode==='records'){
+    try{
+      await FTRecords.setDraft('options', {...FTRecords.values.get('options'),ot_hist:nextHist,ot_activas:nextActivas});
+    }catch(error){
+      _rollSubmitting = false;
+      toast('Roll sin confirmar: '+error.message+'. Conserva el formulario y revisa los guardados.', 'red');
+      return;
+    }
+    HIST = nextHist;ACTIVAS = nextActivas;_invalidateHistCache();
+    try{await GitHubSync.flush();}
+    catch(error){
+      _rollSubmitting = false;
+      closeRollModal();renderActivas();renderDash();
+      toast('Roll conservado localmente, pendiente de confirmar: '+error.message+'. Revisa los guardados.', 'red');
+      return;
+    }
+  }else{
+    HIST = nextHist;ACTIVAS = nextActivas;_invalidateHistCache();
+    histSave();activasSave();
+  }
 
   closeRollModal();
+  _rollSubmitting = false;
   renderActivas();
   renderDash();
   const pnlStr = (pnlClose>=0?'+':'')+pnlClose.toFixed(2);

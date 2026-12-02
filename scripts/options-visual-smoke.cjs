@@ -178,7 +178,7 @@ const server=http.createServer((req,res)=>{
         assert.equal(afterClose.active,beforeClose.active-1,'isolated close removes one active position');
         assert.equal(afterClose.last,'184','closed position keeps its cycle ID');
         const beforeRoll=await page.evaluate(()=>({hist:HIST.length,id:ACTIVAS[0].idOp,contracts:ACTIVAS[0].contracts}));
-        await page.evaluate(()=>{openRollModal(0);document.getElementById('roll_cierre').value='2026-11-28';document.getElementById('roll_pcl').value='2.00';document.getElementById('roll_newexp').value='2027-01-16';document.getElementById('roll_newstrike').value='6425';document.getElementById('roll_newcred').value='5.00';document.getElementById('roll_add_contracts').value='1';confirmRoll()});
+        await page.evaluate(async()=>{openRollModal(0);document.getElementById('roll_cierre').value='2026-11-28';document.getElementById('roll_pcl').value='2.00';document.getElementById('roll_newexp').value='2027-01-16';document.getElementById('roll_newstrike').value='6425';document.getElementById('roll_newcred').value='5.00';document.getElementById('roll_add_contracts').value='1';await confirmRoll()});
         const afterRoll=await page.evaluate(()=>({hist:HIST.length,id:ACTIVAS[0].idOp,contracts:ACTIVAS[0].contracts,exp:ACTIVAS[0].exp}));
         assert.equal(afterRoll.hist,beforeRoll.hist+1,'isolated FIX roll records the closed leg');
         assert.equal(afterRoll.id,beforeRoll.id,'FIX roll keeps the cycle ID');

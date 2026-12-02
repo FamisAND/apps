@@ -703,6 +703,7 @@ function attach(opts){
   _watchedKeys.forEach(k=>_expectedValues.set(k,_origGetItem.call(localStorage,k)));
   window.addEventListener('storage',e=>{
     if(e.storageArea===localStorage && _watchedKeys.includes(e.key)){
+      if(recordMode())return; // RecordBridge verifica cada version; la clave antigua no es la fuente actual.
       _blocked=true;
       reportConflict(conflict('Otra pestana ha cambiado estos datos. Exporta lo pendiente antes de recargar.'));
     }
@@ -711,7 +712,7 @@ function attach(opts){
   Storage.prototype.setItem = function(key, value){
     if(_enabled && this===window.localStorage && _watchedKeys.includes(key)){
       if(window.FTSession && !window.FTSession.active)throw new Error('Sesion no verificada. Los datos no se han cambiado.');
-      if(_reloadRequired || _blocked || _origGetItem.call(this,key)!==_expectedValues.get(key)){
+      if(!recordMode() && (_reloadRequired || _blocked || _origGetItem.call(this,key)!==_expectedValues.get(key))){
         const e=conflict('Los datos han cambiado en otra ventana. No se sustituira la version actual.');
         reportConflict(e);throw e;
       }
@@ -724,6 +725,7 @@ function attach(opts){
   };
   Storage.prototype.removeItem = function(key){
     if(this===window.localStorage && _watchedKeys.includes(key)){
+      if(recordMode())return _origRemoveItem.call(this,key);
       const e=conflict('No se permite eliminar una clave completa de datos desde la sincronizacion.');reportConflict(e);throw e;
     }
     _origRemoveItem.call(this, key);

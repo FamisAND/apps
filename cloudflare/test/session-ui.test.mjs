@@ -24,3 +24,17 @@ for(const mode of ['pending-conflict','failed-save'])test('single central status
   assert.equal(statuses.length,1);assert.equal(statuses[0][0],'training_online');assert.equal(statuses[0][1],mode==='pending-conflict'?'conflict':'error');
   assert.equal(localStorage.getItem('tob_online_v2'),'{"value":1}');
 });
+test('record mode ignores stale legacy tab checks',()=>{
+  class Storage{constructor(){this.values=new Map([['ot_cfg','{"old":1}']]);}getItem(key){return this.values.get(key)??null;}setItem(key,value){this.values.set(key,String(value));}removeItem(key){this.values.delete(key);}}
+  const localStorage=new Storage(),listeners={},statuses=[];
+  const window={localStorage,addEventListener:(type,listener)=>{listeners[type]=listener;},FTSession:{dataMode:'records',active:true}};
+  window.FTRecords={status:(...args)=>statuses.push(args)};
+  runInNewContext(syncSource,{window,Storage,localStorage,clearTimeout,setTimeout,console:{log(){}}});
+  window.GitHubSync.attach({section:'options',keys:['ot_cfg']});
+  window.GitHubSync.suspend();
+  localStorage.values.set('ot_cfg','{"otherTab":2}');
+  listeners.storage({storageArea:localStorage,key:'ot_cfg'});
+  localStorage.setItem('ot_cfg','{"new":3}');
+  assert.equal(localStorage.getItem('ot_cfg'),'{"new":3}');
+  assert.deepEqual(statuses,[]);
+});
