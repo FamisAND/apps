@@ -1,6 +1,6 @@
 {
-  "name": "Mis Dashboards",
-  "short_name": "Dashboards",
+  "name": "Famis",
+  "short_name": "Famis",
   "description": "Menú y dashboards personales: patrimonio, opciones, gimnasio, facturas.",
   "start_url": "./index.html",
   "scope": "./",

@@ -3,7 +3,7 @@
 const central='https://full-training-private.sergiofamisr.workers.dev';
 if(location.origin===central||window.FTSession?.dataMode==='records')return;
 if(location.protocol!=='file:'&&location.hostname!=='famisand.github.io')return;
-const message='Este acceso antiguo es de solo lectura. Abre Full Training privado para guardar.';
+const message='Este acceso antiguo es de solo lectura. Abre Famis privado para guardar.';
 const denied=()=>{throw new Error(message);};
 const get=Storage.prototype.getItem;
 for(const method of ['setItem','removeItem','clear']){
@@ -49,10 +49,10 @@ function show(){
   const main=document.createElement('main');main.id='ftLegacyArchive';
   main.style.cssText='position:fixed;inset:0;z-index:2147483647;overflow:auto;background:#f4f6f5;color:#19221f;font:15px/1.6 system-ui,sans-serif;padding:48px 24px;box-sizing:border-box';
   const inner=document.createElement('div');inner.style.cssText='max-width:640px;margin:8vh auto';
-  const heading=document.createElement('h1');heading.textContent='Full Training';heading.style.cssText='font-size:26px;margin:0 0 12px';
+  const heading=document.createElement('h1');heading.textContent='Famis';heading.style.cssText='font-size:26px;margin:0 0 12px';
   const status=document.createElement('p');status.textContent='Acceso antiguo en solo lectura. Tus datos locales se conservan.';
   const file=location.pathname.split('/').pop(),allowed=['index.html','full_training.html','consulta.html','options.html','patrimonio.html','facturas.html'];
-  const link=document.createElement('a');link.href=central+'/'+(allowed.includes(file)?file:'index.html');link.textContent='Abrir Full Training privado';
+  const link=document.createElement('a');link.href=central+'/'+(allowed.includes(file)?file:'index.html');link.textContent='Abrir Famis privado';
   link.style.cssText='display:inline-block;background:#19664e;color:#fff;padding:10px 16px;border-radius:4px;text-decoration:none;margin:8px 12px 8px 0';
   const button=document.createElement('button');button.type='button';button.textContent='Exportar copia local';button.onclick=exportLocal;
   button.style.cssText='font:inherit;padding:9px 15px;border:1px solid #aab9b1;border-radius:4px;background:#fff;color:#19221f;cursor:pointer';

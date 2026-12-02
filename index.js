@@ -116,6 +116,8 @@ async function goMenu(){
   if(central){
     const refresh=document.querySelector('#menuScreen button[onclick="syncNow(this)"]');
     if(refresh){refresh.replaceChildren(FTSession.icon('retry'),document.createTextNode(' Actualizar'));refresh.title='Actualizar datos centrales';refresh.setAttribute('aria-label','Actualizar datos centrales');}
+    const freshness=document.getElementById('lastUpd');
+    if(freshness)freshness.textContent='▸ CARGANDO INDICADORES ◂';
   }
   await loadDashboardVisibilityConfig();
   computeKpis();

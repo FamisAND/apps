@@ -28,7 +28,9 @@ export async function listRecords(db,id,namespace,cursor='',expectedGeneration=n
   const {results}=await db.prepare('SELECT record_key,payload_bytes FROM records WHERE dataset_id=? AND namespace=? AND record_key>? ORDER BY record_key LIMIT 201').bind(id,namespace,cursor).all();
   if(!results.length){if(await generation(db,id)!==start)fail(409,'Los datos cambiaron durante la carga');return {datasetId:id,generation:start,records:[],nextCursor:null};}
   let count=0,bytes=0;
-  for(const row of results){if(count===200||(count&&bytes+row.payload_bytes>384*1024))break;count++;bytes+=row.payload_bytes;}
+  // Menos viajes de red para conjuntos grandes; cada registro sigue verificado
+  // y cada página conserva exactamente la misma generación del conjunto.
+  for(const row of results){if(count===200||(count&&bytes+row.payload_bytes>1024*1024))break;count++;bytes+=row.payload_bytes;}
   const last=results[count-1].record_key;
   const {results:rows}=await db.prepare('SELECT * FROM records WHERE dataset_id=? AND namespace=? AND record_key>? AND record_key<=? AND (SELECT COALESCE(MAX(rowid),0) FROM write_requests WHERE dataset_id=?)=? ORDER BY record_key').bind(id,namespace,cursor,last,id,start).all();
   if(await generation(db,id)!==start)fail(409,'Los datos cambiaron durante la carga; no se devuelve una copia mezclada');

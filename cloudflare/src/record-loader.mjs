@@ -115,13 +115,28 @@ function mount(){
   bridge.store.health().then(health=>{if(health.lowSpace){const warning=document.createElement('span');warning.textContent='Poco espacio local';warning.style.color='#ffca64';warning.setAttribute('role','status');group.appendChild(warning);}}).catch(()=>{});
   setInterval(render,1000);
 }
+async function loadHomeIndicators(){
+  // El menú ya es navegable. Los indicadores se obtienen de copias verificadas
+  // en segundo plano; nunca se muestran datos locales antiguos como actuales.
+  const indicators={options:'computeOptKpi',training:'computeFtKpi',facturas:'computeFacKpi',training_online:'computeToKpi',patrimonio:'computePatKpi'};
+  const results=await Promise.allSettled(Object.entries(indicators).filter(([namespace])=>bridge.allowed(namespace)).map(async([namespace,renderer])=>{
+    await bridge.open(namespace);
+    if(typeof window[renderer]==='function')window[renderer]();
+  }));
+  const status=document.getElementById('lastUpd');
+  if(status)status.textContent=results.some(result=>result.status==='rejected')
+    ?'▸ ALGUNOS INDICADORES NO DISPONIBLES ◂'
+    :[...bridge.states.values()].some(state=>state.state!=='confirmed')
+      ?'▸ CAMBIOS PENDIENTES DE CONFIRMAR ◂':'▸ INDICADORES VERIFICADOS ◂';
+}
 try{
   await window.FTSession.ready;
   bridge=new RecordBridge({session:()=>window.FTSession,onProgress:loadProgress});bridge.media=new RecordMedia(bridge);bridge.settings=new PrivateSettingsClient(bridge);window.FTRecords=bridge;
   bridge.exportDownload=async()=>download(await bridge.exportCopies(window.ghEditorSnapshot?.()||null));
-  // Open only the data used by this screen. The home dashboard still needs
-  // every module; Patrimonio also needs Training for company valuation.
-  const needed=file==='patrimonio.html'?['patrimonio','training']
+  // La portada solo espera su configuración. Cada indicador se verifica
+  // después de mostrar el menú; los módulos mantienen su carga completa.
+  const needed=file==='index.html'?['__dashboard_config']
+    :file==='patrimonio.html'?['patrimonio','training']
     :file==='consulta.html'?['training_online','tob_menus_catalog']
     :FILE_NAMESPACE[file]?[FILE_NAMESPACE[file]]:null;
   if(needed){for(const namespace of needed)if(bridge.allowed(namespace))await bridge.open(namespace);}
@@ -134,7 +149,8 @@ try{
     if(!response.ok)throw new Error('No se pudo cargar el modulo ('+response.status+')');return response.text();
   });
   loading=false;clearInterval(watchdog);document.open();document.write(html);document.close();
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();
+  const ready=()=>{mount();if(file==='index.html')requestAnimationFrame(()=>requestAnimationFrame(loadHomeIndicators));};
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready,{once:true});else ready();
 }catch(error){
   loading=false;clearInterval(watchdog);
   const message=document.getElementById('ftLoadMessage');if(message)message.textContent='No se ha cargado una copia verificada: '+error.message;
