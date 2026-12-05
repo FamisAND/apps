@@ -9287,13 +9287,13 @@ function gcSetTab(tab){
 
 function renderCfgAccountSnapshot(){
   const box=document.getElementById('gcAccountSnapshot');if(!box)return;
-  const navSnap=[...SNAPS].filter(s=>riskNum(s.val)>0).sort((a,b)=>a.date.localeCompare(b.date)).at(-1);
   const reading=riskReadings().at(-1);
+  const bp=reading?riskBpUsed(reading):{value:null,source:null};
   const fmt=v=>riskNum(v)>0?'$'+riskNum(v).toLocaleString('es-ES',{maximumFractionDigits:0}):'Sin dato';
   const cell=(label,value,sub)=>`<div class="cfg-account-cell"><span>${label}</span><strong>${value}</strong><small>${sub}</small></div>`;
   box.innerHTML=[
-    cell('NAV',fmt(navSnap?.val),navSnap?.date||'Sin snapshot'),
-    cell('BP utilizado',fmt(reading?.bpUsed),reading?.bpUsed>0?reading.ts:'No registrado en la última lectura'),
+    cell('NAV',fmt(reading?.nav),reading?.ts||'Sin lectura'),
+    cell('BP utilizado',fmt(bp.value),bp.source?`${reading.ts} · ${bp.source}`:'No calculable en la última lectura'),
     cell('BP disponible',fmt(reading?.bpAvailable),reading?.bpAvailable>0?reading.ts:'No registrado'),
     cell('BP Usage',riskNum(reading?.bp)!==null?riskNum(reading.bp).toLocaleString('es-ES')+'%':'Sin dato',reading?.ts||'Sin lectura'),
     cell('Última lectura',reading?.ts||'—','Métricas de riesgo')
@@ -10175,15 +10175,45 @@ function riskReadings(){
     return {...m,ts,nav,spy:riskNum(m.spy)>0?riskNum(m.spy):estimated?.close??null,spySource:riskNum(m.spy)>0?(m.spySource||'Lectura registrada'):estimated?'Nasdaq · cierre diario estimado':null,spyPriceDate:riskNum(m.spy)>0?(m.spyPriceDate||ts):estimated?.date||null};
   })).sort((a,b)=>a.ts.localeCompare(b.ts));
 }
+function riskBpUsed(m){
+  const actual=riskNum(m.bpUsed),nav=riskNum(m.nav),usage=riskNum(m.bp);
+  if(actual!==null&&actual>=0)return {value:actual,source:'real'};
+  // Tastytrade documents BP Usage / Net Liq for positions. The account header
+  // does not explicitly document its denominator, so this fallback is estimated.
+  if(nav>0&&usage!==null&&usage>=0){
+    const value=nav*usage/100;
+    if(Number.isFinite(value))return {value,source:'estimado'};
+  }
+  return {value:null,source:null};
+}
 function riskRatios(m){
-  const t=riskNum(m.theta),d=riskNum(m.delta),v=riskNum(m.vega),n=riskNum(m.nav),s=riskNum(m.spy),u=riskNum(m.bpUsed),b=riskNum(m.bp);
-  return {theta_nav:t!==null&&n>0?t/n*100:null,delta_10k:d!==null&&n>0?d/(n/10000):null,delta_theta:d!==null&&t>0&&s>0?Math.abs(d)*s*.01/t:null,theta_bp:t!==null&&u>0?t/u*100:null,bp_usage:b,vega_theta:v!==null&&t>0?Math.abs(v)/t:null};
+  const t=riskNum(m.theta),d=riskNum(m.delta),v=riskNum(m.vega),n=riskNum(m.nav),s=riskNum(m.spy),u=riskBpUsed(m).value,b=riskNum(m.bp);
+  const values={theta_nav:t!==null&&n>0?t/n*100:null,delta_10k:d!==null&&n>0?d/(n/10000):null,delta_theta:d!==null&&t>0&&s>0?Math.abs(d)*s*.01/t:null,theta_bp:t!==null&&u>0?t/u*100:null,bp_usage:b!==null&&b>=0?b:null,vega_theta:v!==null&&t>0?Math.abs(v)/t:null};
+  return Object.fromEntries(Object.entries(values).map(([key,value])=>[key,Number.isFinite(value)?value:null]));
+}
+function riskMissingReason(m,key){
+  if(!m)return 'No hay lecturas de riesgo';
+  const theta=riskNum(m.theta),nav=riskNum(m.nav),bp=riskNum(m.bp);
+  if(['delta_theta','vega_theta'].includes(key)&&theta!==null&&theta<=0)return theta<0?'No aplicable — Theta negativo':'No aplicable — Theta cero';
+  if(['theta_nav','theta_bp','delta_theta','vega_theta'].includes(key)&&theta===null)return 'Falta Theta en esta lectura';
+  if(['theta_nav','delta_10k'].includes(key)&&!(nav>0))return 'Falta NAV de esta fecha o es cero';
+  if(['delta_10k','delta_theta'].includes(key)&&riskNum(m.delta)===null)return 'Falta Delta en esta lectura';
+  if(key==='delta_theta'&&!(riskNum(m.spy)>0))return 'Falta SPY de esta fecha';
+  if(key==='vega_theta'&&riskNum(m.vega)===null)return 'Falta Vega en esta lectura';
+  if(key==='bp_usage'&&(bp===null||bp<0))return bp<0?'BP Usage negativo no válido':'Falta BP Usage en esta lectura';
+  if(key==='theta_bp'){
+    if(!(riskBpUsed(m).value>0)){
+      if(riskBpUsed(m).value===0)return 'BP utilizado cero: no se puede dividir';
+      return nav>0?'Falta BP Usage o BP utilizado real':'Falta NAV de esta fecha y BP utilizado real';
+    }
+  }
+  return 'Datos insuficientes en esta lectura';
 }
 const RISK_DEFS=[
   {key:'theta_nav',name:'Theta / NAV',sub:'El motor del tiempo',unit:'%',places:3,limits:'Negativo: −0,03% y −0,10% · Positivo: 0,03%, 0,10%, 0,20%',formula:'Theta / NAV de la misma fecha × 100. El signo negativo indica arrastre temporal.',zone:v=>v<-.10?['Arrastre intenso','bad']:v<-.03?['Arrastre temporal','bad']:v<.03?['Neutral','neutral']:v<.10?['Motor moderado','good']:v<.20?['Motor intenso','warn']:['Motor elevado','bad']},
   {key:'delta_10k',name:'Delta β-SPY / $10k',sub:'La brújula del mercado',unit:' Δ/$10k',places:1,limits:'Magnitud 5 · 15 · 30',formula:'Delta beta ponderada SPY / (NAV / 10.000), conservando el signo. $1 de SPY y 1% de SPY son movimientos diferentes.',zone:v=>Math.abs(v)<5?['Baja','good']:Math.abs(v)<15?['Moderada','neutral']:Math.abs(v)<30?['Elevada','warn']:['Muy elevada','bad']},
   {key:'delta_theta',name:'Delta / Theta',sub:'Dirección contra tiempo',unit:' días',places:2,limits:'1 · 3 · 7 días',formula:'|Delta β-SPY| × (SPY de esa lectura × 0,01) / Theta positivo. Días de Theta para compensar aproximadamente un movimiento adverso del 1% de SPY.',zone:v=>v<1?['Baja','good']:v<3?['Moderada','neutral']:v<7?['Elevada','warn']:['Muy elevada','bad']},
-  {key:'theta_bp',name:'Theta / BP usado',sub:'El rendimiento del margen',unit:'%',places:3,limits:'0,05% · 0,15% · 0,30%',formula:'Theta / BP utilizado real en dólares × 100. No se deducen dólares de BP Usage porque su denominador puede diferir del NAV.',zone:v=>v<0?['Arrastre temporal','bad']:v<.05?['Bajo','neutral']:v<.15?['Moderado','good']:v<.30?['Alto','good']:['Muy alto','warn']},
+  {key:'theta_bp',name:'Theta / BP usado',sub:'El rendimiento del margen',unit:'%',places:3,limits:'0,05% · 0,15% · 0,30%',formula:'Theta original / BP utilizado × 100. Prioridad: BP real de la lectura; si falta, BP estimado = NAV × BP Usage (%) / 100 de la misma fecha. Tastytrade confirma Net Liq como denominador en el informe por posición; no especifica expresamente el denominador del porcentaje total del encabezado. Theta negativo indica coste temporal.',zone:v=>v<0?['Arrastre temporal','bad']:v<.05?['Bajo','neutral']:v<.15?['Moderado','good']:v<.30?['Alto','good']:['Muy alto','warn']},
   {key:'bp_usage',name:'BP Usage',sub:'El oxígeno de la cuenta',unit:'%',places:1,limits:'30% · 50% · 65% · 80%',formula:'Porcentaje registrado tal como lo reporta Tastytrade. No es una probabilidad de margin call.',zone:v=>v<30?['Bajo','neutral']:v<50?['Moderado','good']:v<65?['Elevado','warn']:v<80?['Alto','bad']:['Muy alto','bad']},
   {key:'vega_theta',name:'|Vega| / Theta',sub:'La sensibilidad al pánico',unit:' días',places:2,limits:'1 · 2 · 5 días',formula:'|Vega firmado| / Theta positivo. Es sensibilidad a la IV, no al VIX spot.',zone:v=>v<1?['Baja','good']:v<2?['Moderada','neutral']:v<5?['Elevada','warn']:['Muy elevada','bad']}
 ];
@@ -10211,10 +10241,8 @@ function riskMini(series,months){
 function renderSemaphores(){
   const grid=document.getElementById('dSemaphoreGrid');if(!grid)return;
   const readings=riskReadings(),last=readings.at(-1);
-  const navSnap=[...SNAPS].filter(s=>riskNum(s.val)>0).sort((a,b)=>a.date.localeCompare(b.date)).at(-1);
-  const navDate=(navSnap?.navEntries||[]).filter(n=>riskNum(n.val)>0).sort((a,b)=>a.ts.localeCompare(b.ts)).at(-1)?.ts||navSnap?.date||'Sin snapshot';
   const h=document.getElementById('riskHeadline');
-  if(h)h.innerHTML=[['NAV',navSnap?riskNum(navSnap.val).toLocaleString('es-ES',{style:'currency',currency:'USD'}):'—',navDate],['Theta',riskNum(last?.theta)??'—','$/día'],['Delta β-SPY',riskNum(last?.delta)??'—',last?.ts||'—'],['Vega',riskNum(last?.vega)??'—',last?.ts||'—'],['BP Usage',riskNum(last?.bp)!==null?riskNum(last.bp)+'%':'—','reportado']].map(([title,value,sub])=>`<div><span>${title}</span><b>${value}</b><small>${sub}</small></div>`).join('');
+  if(h)h.innerHTML=[['NAV',riskNum(last?.nav)>0?riskNum(last.nav).toLocaleString('es-ES',{style:'currency',currency:'USD'}):'—',last?.ts||'Sin lectura'],['Theta',riskNum(last?.theta)??'—',last?.ts||'Sin lectura'],['Delta β-SPY',riskNum(last?.delta)??'—',last?.ts||'Sin lectura'],['Vega',riskNum(last?.vega)??'—',last?.ts||'Sin lectura'],['BP Usage',riskNum(last?.bp)!==null?riskNum(last.bp)+'%':'—',last?.ts||'Sin lectura']].map(([title,value,sub])=>`<div><span>${title}</span><b>${value}</b><small>${sub}</small></div>`).join('');
   document.getElementById('dMetricsDate').textContent=last?'Última lectura: '+last.ts:'Sin lecturas';
   const estimated=readings.filter(m=>m.spySource==='Nasdaq · cierre diario estimado').length;
   const foot=document.getElementById('riskPriceFootnote');
@@ -10222,14 +10250,15 @@ function renderSemaphores(){
   const months=riskMonths(readings);
   grid.innerHTML=RISK_DEFS.map(def=>{
     const lastValid=[...readings].reverse().find(m=>riskRatios(m)[def.key]!==null);
-    const v=lastValid?riskRatios(lastValid)[def.key]:null,series=riskSeries(readings,def.key),theta=riskNum(last?.theta);
-    let [state,tone]=v===null?['Sin datos','neutral']:def.zone(v);
-    if(v===null&&theta!==null&&theta<=0&&['delta_theta','vega_theta'].includes(def.key))state='Sin motor temporal positivo';
+    const v=last?riskRatios(last)[def.key]:null,series=riskSeries(readings,def.key);
+    const reason=v===null?riskMissingReason(last,def.key):'';
+    const [state,tone]=v===null?[reason,'neutral']:def.zone(v);
     const shown=v===null?'—':(v>0&&def.key!=='bp_usage'?'+':'')+v.toLocaleString('es-ES',{minimumFractionDigits:def.places,maximumFractionDigits:def.places})+def.unit;
-    const hint=v===null&&def.key==='delta_theta'&&theta>0?(riskNum(last?.delta)===null?'Falta Delta de la lectura':'Falta SPY de la fecha de esta lectura'):v===null&&def.key==='theta_bp'?(theta===null?'Falta Theta de la lectura':'Falta BP utilizado real en dólares'):v===null&&['theta_nav','delta_10k'].includes(def.key)?'Falta NAV de la misma fecha':'';
-    const source=def.key==='delta_theta'&&riskNum(lastValid?.spy)>0?` · SPY $${lastValid.spy} (${lastValid.spyPriceDate}; ${lastValid.spySource})`:def.key==='theta_bp'&&riskNum(lastValid?.bpUsed)>0?' · BP $'+lastValid.bpUsed:def.key==='vega_theta'&&riskNum(lastValid?.vega)!==null?' · Vega '+lastValid.vega:['theta_nav','delta_10k'].includes(def.key)&&riskNum(lastValid?.nav)>0?' · NAV $'+lastValid.nav:'';
+    const bp=last&&riskBpUsed(last);
+    const source=def.key==='delta_theta'&&v!==null?` · SPY $${last.spy} (${last.spyPriceDate}; ${last.spySource})`:def.key==='theta_bp'&&v!==null?` · BP $${bp.value.toLocaleString('es-ES',{maximumFractionDigits:2})} (${bp.source}${bp.source==='estimado'?' · NAV × BP Usage':''})`:def.key==='vega_theta'&&v!==null?` · Vega ${last.vega} (${riskNum(last.vega)<0?'negativa':'positiva'})`:['theta_nav','delta_10k'].includes(def.key)&&v!==null?` · NAV $${last.nav}`:'';
     const valid=readings.filter(m=>riskRatios(m)[def.key]!==null).length;
-    return `<article class="risk-card risk-${tone}"><div class="risk-card-top"><div><h2>${def.name}</h2><p>${def.sub}</p></div>${riskMini(series,months)}</div><strong>${shown}</strong><div class="risk-status">${state}</div>${hint?`<p class="risk-hint">${hint}</p>`:''}<div class="risk-card-meta">${lastValid?lastValid.ts:'Sin lectura válida'} · ${valid}/${readings.length} lecturas válidas${source}</div><details><summary>Fórmula y límites</summary><p>${def.formula}</p><p><b>Umbrales:</b> ${def.limits}</p><button type="button" onclick="semaphoreClick('${def.key}')">Ver evolución</button></details></article>`;
+    const previous=v===null&&lastValid?` · Último válido: ${lastValid.ts}`:'';
+    return `<article class="risk-card risk-${tone}"><div class="risk-card-top"><div><h2>${def.name}</h2><p>${def.sub}</p></div>${riskMini(series,months)}</div><strong>${shown}</strong><div class="risk-status">${state}</div><div class="risk-card-meta">${last?.ts||'Sin lectura'} · ${valid}/${readings.length} lecturas válidas${source}${previous}</div><details><summary>Fórmula y límites</summary><p>${def.formula}</p><p><b>Umbrales:</b> ${def.limits}</p><button type="button" onclick="semaphoreClick('${def.key}')">Ver evolución</button></details></article>`;
   }).join('');
 }
 function semaphoreClick(key){

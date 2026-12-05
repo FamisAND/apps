@@ -7,10 +7,10 @@ const start=html.indexOf('function riskNum(');
 const end=html.indexOf('// INIT — runs at page load',start);
 assert.ok(start>0&&end>start,'risk implementation must exist');
 const code=html.slice(start,end);
-function riskWith(snaps){
+function riskWith(snaps,document){
   const calendarDayIndex=s=>Math.floor(Date.parse(s+'T00:00:00Z')/86400000);
   const calendarDaysBetween=(a,b)=>calendarDayIndex(b)-calendarDayIndex(a);
-  return new Function('SNAPS','calendarDayIndex','calendarDaysBetween',`${code}; return {riskRatios,riskReadings,riskSeries,riskMonths,RISK_DEFS,spyHistoryCloses,estimatedSpyClose};`)(snaps,calendarDayIndex,calendarDaysBetween);
+  return new Function('SNAPS','calendarDayIndex','calendarDaysBetween','document',`${code}; return {riskBpUsed,riskRatios,riskMissingReason,riskReadings,riskSeries,riskMonths,renderSemaphores,RISK_DEFS,spyHistoryCloses,estimatedSpyClose};`)(snaps,calendarDayIndex,calendarDaysBetween,document);
 }
 
 test('signed theta and delta, and exact dated NAV',()=>{
@@ -97,8 +97,51 @@ test('historical daily close is dated, never future, and leaves missing snapshot
   assert.equal(risk.riskRatios({...readings[1],theta:0}).delta_theta,null);
 });
 
-test('BP used dollars are independent of BP Usage percent and unavailable snapshots remain blank',()=>{
+test('real BP has priority; same-day NAV and BP Usage recover historical margin ratios',()=>{
   const risk=riskWith([]);
-  assert.equal(risk.riskRatios({theta:50,bp:75,bpUsed:20000}).theta_bp,0.25);
+  assert.deepEqual(risk.riskBpUsed({nav:40000,bp:75,bpUsed:20000}),{value:20000,source:'real'});
+  assert.equal(risk.riskRatios({nav:40000,theta:50,bp:75,bpUsed:20000}).theta_bp,0.25);
+  assert.deepEqual(risk.riskBpUsed({nav:31593,bp:60.6}),{value:19145.358,source:'estimado'});
+  assert.ok(Math.abs(risk.riskRatios({nav:31593,theta:-5.05,bp:60.6}).theta_bp-(-0.026377))<0.000001);
   assert.equal(risk.riskRatios({theta:50,bp:75}).theta_bp,null);
+  assert.equal(risk.riskRatios({nav:31593,theta:-5.05,bp:0}).theta_bp,null);
+  assert.equal(risk.riskRatios({nav:31593,theta:-5.05,bp:60.6,bpUsed:0}).theta_bp,null);
+});
+
+test('signed, zero and missing inputs never borrow another date or produce nonfinite values',()=>{
+  const risk=riskWith([]);
+  for(const theta of [-5,0,5]){
+    const values=risk.riskRatios({nav:20000,bp:50,theta,delta:10,vega:-20,spy:600});
+    assert.equal(values.theta_nav,theta/20000*100);
+    assert.equal(values.theta_bp,theta/10000*100);
+    assert.equal(values.delta_theta,theta>0?12:null);
+    assert.equal(values.vega_theta,theta>0?4:null);
+  }
+  assert.equal(risk.riskMissingReason({theta:-5},'delta_theta'),'No aplicable — Theta negativo');
+  assert.equal(risk.riskMissingReason({theta:0},'vega_theta'),'No aplicable — Theta cero');
+  for(const nav of [null,0])assert.equal(risk.riskRatios({nav,theta:5,bp:50}).theta_bp,null);
+  for(const m of [{nav:1e308,bp:1e308,theta:5},{nav:1e-300,bp:1e-300,theta:1e308}]){
+    assert.ok(Object.values(risk.riskRatios(m)).every(v=>v===null||Number.isFinite(v)));
+  }
+});
+
+test('latest reading drives all cards while valid older readings remain in history',()=>{
+  const snaps=[{date:'2026-11',metrics:[
+    {ts:'2026-11-04',nav:31593,theta:10,delta:10,vega:-20,bp:60.6,spy:650},
+    {ts:'2026-11-05',nav:31593,theta:-5.05,delta:10,vega:-20,bp:60.6,spy:650}
+  ]}];
+  const original=structuredClone(snaps);
+  const elements=new Map(['dSemaphoreGrid','riskHeadline','dMetricsDate','riskPriceFootnote'].map(id=>[id,{innerHTML:'',textContent:''}]));
+  const risk=riskWith(snaps,{getElementById:id=>elements.get(id)});
+  const readings=risk.riskReadings();
+  assert.equal(risk.riskSeries(readings,'theta_bp')[0].n,2);
+  assert.equal(risk.riskSeries(readings,'delta_theta')[0].n,1);
+  risk.renderSemaphores();
+  const grid=elements.get('dSemaphoreGrid').innerHTML;
+  assert.match(grid,/No aplicable — Theta negativo/);
+  assert.match(grid,/Último válido: 2026-11-04/);
+  assert.match(grid,/BP \$19\.145,36 \(estimado · NAV × BP Usage\)/);
+  assert.doesNotMatch(grid,/\+6,50 días/);
+  assert.equal(elements.get('dMetricsDate').textContent,'Última lectura: 2026-11-05');
+  assert.deepEqual(snaps,original);
 });

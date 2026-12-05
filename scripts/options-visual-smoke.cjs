@@ -159,9 +159,9 @@ const server=http.createServer((req,res)=>{
         }
         await page.evaluate(()=>{showTab('risk');document.querySelector('#dSemaphoreGrid .risk-card details').open=true});
         await page.screenshot({path:path.join(output,'desktop-risk-expanded.png'),fullPage:false});
-        const originalSnaps=await page.evaluate(()=>{const old=structuredClone(SNAPS);SNAPS.forEach(s=>s.metrics?.forEach(m=>{delete m.spy;delete m.bpUsed}));renderSemaphores();return old});
+        const originalSnaps=await page.evaluate(()=>{const old=structuredClone(SNAPS);SNAPS.forEach(s=>s.metrics?.forEach(m=>{delete m.spy;delete m.bpUsed;delete m.bp}));renderSemaphores();return old});
         assert.match(await page.locator('#dSemaphoreGrid .risk-card').nth(2).innerText(),/Falta SPY/);
-        assert.match(await page.locator('#dSemaphoreGrid .risk-card').nth(3).innerText(),/Falta BP utilizado real/);
+        assert.match(await page.locator('#dSemaphoreGrid .risk-card').nth(3).innerText(),/Falta BP Usage o BP utilizado real/);
         await page.screenshot({path:path.join(output,'desktop-risk-missing.png'),fullPage:false});
         await page.evaluate(old=>{SNAPS=old;renderSemaphores()},originalSnaps);
         await page.evaluate(()=>{document.getElementById('sm_date').value='2026-11-20';document.getElementById('sm_theta').value='-20';document.getElementById('sm_delta').value='-12';document.getElementById('sm_vega').value='-50';document.getElementById('sm_gamma').value='7';document.getElementById('sm_nav').value='33000';document.getElementById('sm_spy').value='680';document.getElementById('sm_bpUsed').value='14000';addMetricEntry()});
