@@ -114,15 +114,15 @@ DashboardAuth.gate({ section: 'patrimonio', title: 'Patrimonio' });
           <div class="portfolio-analysis-header">
             <div class="portfolio-analysis-heading">
               <div class="portfolio-analysis-eyebrow">Análisis de inversión</div>
-              <div class="portfolio-analysis-title">Carteras</div>
-              <div class="gastos-help" id="portfolioChartSummary">Total de las carteras activas</div>
+              <div class="portfolio-analysis-title">Patrimonio y carteras</div>
+              <div class="gastos-help" id="portfolioChartSummary">Patrimonio total</div>
             </div>
             <div class="portfolio-chart-stats" id="portfolioChartStats"></div>
             <div class="portfolio-chart-controls">
               <label>
                 <span>Vista</span>
                 <select id="portfolioChartPrimary" onchange="onPortfolioChartSelection()">
-                  <option value="__total">Total carteras</option>
+                  <option value="__patrimonio">Patrimonio total</option>
                 </select>
               </label>
               <label>
@@ -149,7 +149,7 @@ DashboardAuth.gate({ section: 'patrimonio', title: 'Patrimonio' });
             <div class="portfolio-chart-section-head">
               <div>
               <div class="portfolio-chart-title">Variación mensual del valor</div>
-              <div class="gastos-help">Incluye aportaciones, retiradas y cambios de mercado.</div>
+              <div class="gastos-help">Cambio del valor observado, incluidos movimientos de capital. No equivale a rentabilidad.</div>
               </div>
               <div class="portfolio-chart-period">Variación patrimonial</div>
             </div>
@@ -1223,7 +1223,7 @@ function toggleDashboardEmpresa(){
 function toggleArchivedHistory(){
   const p=prof();if(!p)return;
   p.showArchivedHistory=!showArchivedHistory(p);
-  portfolioChartPrimary='__total';
+  portfolioChartPrimary='__patrimonio';
   portfolioChartCompare='__none';
   save();
   toast(p.showArchivedHistory?"✓ Histórico completo":"✓ Solo carteras actuales","green");
@@ -1240,18 +1240,18 @@ const GR={color:"#1e2d4a"};
 function sc(u){return{x:{ticks:{color:"#475569",font:{size:10}},grid:GR},y:{ticks:{color:"#475569",font:{size:10},callback:v=>u==="€"?fmt(v).replace(" €","")+"€":`${v}%`},grid:GR}};}
 // Config para zoom + pan en charts de series temporales (Ctrl+rueda, pinch, drag).
 const ZCFG={pan:{enabled:true,mode:'x',threshold:5},zoom:{wheel:{enabled:true,modifierKey:'ctrl'},pinch:{enabled:true},mode:'x'}};
-let portfolioChartPrimary='__total';
+let portfolioChartPrimary='__patrimonio';
 let portfolioChartCompare='__none';
 
 function onPortfolioChartSelection(){
-  portfolioChartPrimary=document.getElementById('portfolioChartPrimary')?.value||'__total';
+  portfolioChartPrimary=document.getElementById('portfolioChartPrimary')?.value||'__patrimonio';
   portfolioChartCompare=document.getElementById('portfolioChartCompare')?.value||'__none';
   if(portfolioChartPrimary==='__all') portfolioChartCompare='__none';
   const p=prof();
   if(p) renderCharts(p);
 }
 function resetPortfolioChartSelection(){
-  portfolioChartPrimary='__total';
+  portfolioChartPrimary='__patrimonio';
   portfolioChartCompare='__none';
   const p=prof();
   if(p) renderCharts(p);
@@ -1261,13 +1261,13 @@ function populatePortfolioChartControls(assets){
   const compare=document.getElementById('portfolioChartCompare');
   if(!primary||!compare) return;
   const validIds=new Set(assets.map(a=>a.id));
-  if(portfolioChartPrimary!=='__total'&&portfolioChartPrimary!=='__all'&&!validIds.has(portfolioChartPrimary)){
-    portfolioChartPrimary='__total';
+  if(portfolioChartPrimary!=='__patrimonio'&&portfolioChartPrimary!=='__total'&&portfolioChartPrimary!=='__all'&&!validIds.has(portfolioChartPrimary)){
+    portfolioChartPrimary='__patrimonio';
   }
   if(!validIds.has(portfolioChartCompare)||portfolioChartCompare===portfolioChartPrimary){
     portfolioChartCompare='__none';
   }
-  primary.innerHTML='<option value="__total">Total carteras</option><option value="__all">Todas las carteras</option>';
+  primary.innerHTML='<option value="__patrimonio">Patrimonio total</option><option value="__total">Total carteras</option><option value="__all">Todas las carteras</option>';
   compare.innerHTML='<option value="__none">Sin comparación</option>';
   assets.forEach(a=>{
     const primaryOption=document.createElement('option');
@@ -1283,16 +1283,23 @@ function populatePortfolioChartControls(assets){
   compare.value=portfolioChartCompare;
   compare.disabled=portfolioChartPrimary==='__all';
 }
-function selectPortfolioChartDatasets(totalDataset,individualDatasets){
+function selectPortfolioChartDatasets(totalDataset,individualDatasets,patrimonioDataset){
   if(portfolioChartPrimary==='__all') return individualDatasets;
-  const selected=portfolioChartPrimary==='__total'
-    ? [totalDataset]
-    : individualDatasets.filter(ds=>ds._assetId===portfolioChartPrimary);
+  const selected=portfolioChartPrimary==='__patrimonio'
+    ? [patrimonioDataset]
+    : portfolioChartPrimary==='__total'
+      ? [totalDataset]
+      : individualDatasets.filter(ds=>ds._assetId===portfolioChartPrimary);
   if(portfolioChartCompare!=='__none'&&portfolioChartCompare!==portfolioChartPrimary){
     const comparison=individualDatasets.find(ds=>ds._assetId===portfolioChartCompare);
     if(comparison) selected.push(comparison);
   }
-  return selected.length?selected:[totalDataset];
+  return selected.length?selected:[patrimonioDataset];
+}
+function observedMonthlyChange(current,previous){
+  return Number.isFinite(current)&&Number.isFinite(previous)&&previous>0
+    ? parseFloat(((current-previous)/previous*100).toFixed(2))
+    : null;
 }
 function investmentAssetsForDashboard(p,ents,last){
   if(showArchivedHistory(p)){
@@ -1351,6 +1358,22 @@ function renderCharts(p){
     spanGaps:false
   }));
   const totalInvestmentValues=ents.map(e=>portfolioTotalAt(e,p));
+  // La vista principal comparte base con Evolución Patrimonio Total y Variación Mensual (%).
+  // Mantener la vista de carteras por separado permite analizar su capital sin confundir
+  // un traspaso desde la cuenta bancaria con crecimiento patrimonial.
+  const totalPatrimonioValues=ents.map(e=>calcPat(e,p));
+  const patrimonioEvolutionDataset={
+    label:p.empresaSection.enabled?'Patrimonio total (con empresa)':'Patrimonio total',
+    data:totalPatrimonioValues,
+    borderColor:'#60a5fa',
+    backgroundColor:'rgba(96,165,250,.08)',
+    borderWidth:2.5,
+    pointRadius:2.5,
+    pointHoverRadius:5,
+    tension:.3,
+    fill:true,
+    spanGaps:false
+  };
   const totalEvolutionDataset={
     label:"Total carteras",
     data:totalInvestmentValues,
@@ -1364,14 +1387,14 @@ function renderCharts(p){
     spanGaps:false
   };
 
-  const evolutionDatasets=selectPortfolioChartDatasets(totalEvolutionDataset,bDS);
+  const evolutionDatasets=selectPortfolioChartDatasets(totalEvolutionDataset,bDS,patrimonioEvolutionDataset);
   const primaryAsset=assetMap[portfolioChartPrimary];
   const compareAsset=assetMap[portfolioChartCompare];
   const summaryEl=document.getElementById('portfolioChartSummary');
   if(summaryEl){
     summaryEl.textContent=portfolioChartPrimary==='__all'
       ? `${investmentAssets.length} carteras ${showArchivedHistory(p)?'en histórico completo':'visibles'}`
-      : `${primaryAsset?assetLabel(primaryAsset):'Total de carteras'}${compareAsset?` frente a ${assetLabel(compareAsset)}`:''}`;
+      : `${primaryAsset?assetLabel(primaryAsset):portfolioChartPrimary==='__patrimonio'?'Patrimonio total':'Total de carteras'}${compareAsset?` frente a ${assetLabel(compareAsset)}`:''}`;
   }
   charts["bloques"]=new Chart(document.getElementById("cBloques"),{
     type:"line",
@@ -1401,11 +1424,11 @@ function renderCharts(p){
     _assetId:a.id,
     data:ents.map((e,i)=>{
       if(i===0)return null;
-      const curr=parseMoneyValue((e.assets||{})[a.id])||0;
-      const prev=parseMoneyValue((ents[i-1].assets||{})[a.id])||0;
-      if(prev<=0)return null;
-      const retorno=((curr-prev)/prev)*100;
-      return parseFloat(retorno.toFixed(2));
+      if(!entryActiveAssets(e,p).some(active=>active.id===a.id)
+        ||!entryActiveAssets(ents[i-1],p).some(active=>active.id===a.id))return null;
+      const curr=parseMoneyValue((e.assets||{})[a.id]);
+      const prev=parseMoneyValue((ents[i-1].assets||{})[a.id]);
+      return observedMonthlyChange(curr,prev);
     }),
     borderColor:a.color,
     backgroundColor:"transparent",
@@ -1419,9 +1442,21 @@ function renderCharts(p){
   // entre carteras no se convierte así en una caída artificial del total.
   const retornoTotal=ents.map((e,i)=>{
     if(i===0)return null;
-    const curr=totalInvestmentValues[i],prev=totalInvestmentValues[i-1];
-    return curr!=null&&prev>0?parseFloat(((curr-prev)/prev*100).toFixed(2)):null;
+    return observedMonthlyChange(totalInvestmentValues[i],totalInvestmentValues[i-1]);
   });
+  const patrimonioReturnDataset={
+    label:patrimonioEvolutionDataset.label,
+    data:totalPatrimonioValues.map((value,i)=>i?observedMonthlyChange(value,totalPatrimonioValues[i-1]):null),
+    borderColor:'#60a5fa',
+    backgroundColor:'rgba(96,165,250,.06)',
+    borderWidth:2.5,
+    pointRadius:3,
+    pointBackgroundColor:'#60a5fa',
+    tension:.3,
+    spanGaps:false,
+    fill:true,
+    order:-1
+  };
   
   // Agregar línea de variación total como primera dataset
   const totalReturnDataset={
@@ -1437,30 +1472,25 @@ function renderCharts(p){
     fill:true,
     order:-1
   };
-  const returnDatasets=selectPortfolioChartDatasets(totalReturnDataset,retornoDS);
-  const lastFiniteValue=values=>{
-    for(let i=values.length-1;i>=0;i--){
-      if(Number.isFinite(values[i])) return values[i];
-    }
-    return null;
-  };
+  const returnDatasets=selectPortfolioChartDatasets(totalReturnDataset,retornoDS,patrimonioReturnDataset);
+  const latestValue=values=>Number.isFinite(values.at(-1))?values.at(-1):null;
   const primaryCapitalDataset=portfolioChartPrimary==='__all'
     ? totalEvolutionDataset
     : evolutionDatasets[0]||totalEvolutionDataset;
   const primaryReturnDataset=portfolioChartPrimary==='__all'
     ? totalReturnDataset
     : returnDatasets[0]||totalReturnDataset;
-  const primaryCapitalNow=lastFiniteValue(primaryCapitalDataset.data);
-  const primaryReturnNow=lastFiniteValue(primaryReturnDataset.data);
+  const primaryCapitalNow=latestValue(primaryCapitalDataset.data);
+  const primaryReturnNow=latestValue(primaryReturnDataset.data);
   const statsEl=document.getElementById('portfolioChartStats');
   if(statsEl){
     const primaryName=portfolioChartPrimary==='__all'
       ? 'Total combinado'
-      : (primaryAsset?assetLabel(primaryAsset):'Total carteras');
+      : (primaryAsset?assetLabel(primaryAsset):portfolioChartPrimary==='__patrimonio'?'Patrimonio total':'Total carteras');
     const comparisonDataset=compareAsset
       ? evolutionDatasets.find(ds=>ds._assetId===compareAsset.id)
       : null;
-    const comparisonNow=comparisonDataset?lastFiniteValue(comparisonDataset.data):null;
+    const comparisonNow=comparisonDataset?latestValue(comparisonDataset.data):null;
     const thirdMetric=compareAsset
       ? `<div class="portfolio-chart-stat" style="border-color:${compareAsset.color}">
           <div class="portfolio-chart-stat-label">${esc(assetLabel(compareAsset))}</div>
@@ -1527,7 +1557,7 @@ function renderCharts(p){
 
   // ── Variación mensual ──
   dChart("var");
-  const vd=ents.map((e,i)=>{if(!i)return null;const c=calcPat(e,p),pv=calcPat(ents[i-1],p);return pv>0?+((c-pv)/pv*100).toFixed(2):null;});
+  const vd=totalPatrimonioValues.map((value,i)=>i?observedMonthlyChange(value,totalPatrimonioValues[i-1]):null);
   charts["var"]=new Chart(document.getElementById("cVar"),{type:"bar",data:{labels:lbl,datasets:[{label:"Variación %",data:vd,backgroundColor:vd.map(v=>v==null?"transparent":v>=0?"rgba(59,130,246,.75)":"rgba(248,113,113,.75)"),borderRadius:4}]},options:{...opts,plugins:{legend:{display:false},tooltip:{...TT,callbacks:{label:c=>fPct(c.parsed.y)}},zoom:ZCFG},scales:sc("%")}});
 
   // ── Ingresos desglosados por tipo + media adaptada al periodo ──

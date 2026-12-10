@@ -365,6 +365,41 @@ test('un traspaso a una cartera nueva no crea una caída ficticia en el total de
   assert.equal(ctx.portfolioTotalAt(after,{}),100);
 });
 
+test('la variación principal usa patrimonio completo y conserva la vista de carteras',()=>{
+  const source=between(pat,'function profileAssets','function parseMoneyValue')+
+    between(pat,'let portfolioChartPrimary','function investmentAssetsForDashboard');
+  const ctx=context(source,{parseMoneyValue:money,calcEmp:()=>1000});
+  const p={sections:[
+    {id:'s_carteras',title:'Carteras',assets:[{id:'ib',name:'IB Dividendos'},{id:'crypto',name:'Cripto'}]},
+    {id:'s_banco',title:'Cuentas',assets:[{id:'bank',name:'Cuenta Bancaria'}]},
+    {id:'s_ing',title:'Ingresos',assets:[{id:'income',name:'Ingresos mensuales'}]}
+  ],empresaSection:{enabled:false}};
+  const oct={assets:{ib:'',crypto:'11664',bank:'59600',income:'2254'},_activeAssets:['crypto','bank','income']};
+  const nov={assets:{ib:'40126.44',crypto:'13102',bank:'28403',income:'2854'},
+    contributions:{ib:40000},_activeAssets:['ib','crypto','bank','income']};
+  const jan={assets:{ib:'57258.02',crypto:'18056',bank:'60108.87'},deuda:12763.2,
+    _activeAssets:['ib','crypto','bank']};
+  const feb={assets:{ib:'104587.87',crypto:'16196',bank:'9090.47'},deuda:11965.5,
+    contributions:{ib:47440.5},_activeAssets:['ib','crypto','bank']};
+  const original=JSON.stringify([oct,nov,jan,feb]);
+  assert.equal(ctx.calcPat(oct,p),71264);
+  assert.equal(ctx.calcPat(nov,p),81631.44);
+  assert.equal(ctx.observedMonthlyChange(ctx.calcPat(nov,p),ctx.calcPat(oct,p)),14.55);
+  assert.equal(ctx.observedMonthlyChange(ctx.portfolioTotalAt(nov,p),ctx.portfolioTotalAt(oct,p)),356.35);
+  assert.equal(ctx.observedMonthlyChange(ctx.calcPat(feb,p),ctx.calcPat(jan,p)),-3.87);
+  assert.equal(ctx.observedMonthlyChange(ctx.portfolioTotalAt(feb,p),ctx.portfolioTotalAt(jan,p)),60.37);
+  assert.equal(ctx.observedMonthlyChange(NaN,71264),null);
+  assert.equal(ctx.observedMonthlyChange(81631.44,0),null);
+  assert.equal(JSON.stringify([oct,nov,jan,feb]),original);
+  assert.equal(vm.runInContext('portfolioChartPrimary',ctx),'__patrimonio');
+  const financial={label:'Patrimonio total'},portfolios={label:'Total carteras'};
+  assert.equal(ctx.selectPortfolioChartDatasets(portfolios,[],financial)[0],financial);
+  vm.runInContext("portfolioChartPrimary='__total'",ctx);
+  assert.equal(ctx.selectPortfolioChartDatasets(portfolios,[],financial)[0],portfolios);
+  p.empresaSection.enabled=true;
+  assert.equal(ctx.calcPat(nov,p),82631.44);
+});
+
 test('Patrimonio muestra el cambio anual observado aunque cambie la cartera activa',()=>{
   const entries=[
     {year:2024,month:11,assets:{anterior:100}},
