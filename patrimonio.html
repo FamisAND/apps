@@ -161,7 +161,7 @@ DashboardAuth.gate({ section: 'patrimonio', title: 'Patrimonio' });
         <div class="card chart-wrap" style="margin-bottom:18px;"><div class="sec-title">Variación Mensual (%)</div><canvas id="cVar"></canvas></div>
         <div class="card chart-wrap" style="margin-bottom:18px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
-            <div class="sec-title" style="margin:0">Ingresos Mensuales + Media histórica</div>
+            <div class="sec-title" style="margin:0">Ingresos mensuales + Media móvil 12m</div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
               <select id="dashIngresosRange" onchange="onIngresosRangeChange()" style="background:#0a0e14;border:1px solid #1e2d3d;color:#c9d1d9;font-family:'Inter',sans-serif;font-size:.72rem;padding:4px 8px;border-radius:6px;outline:none;cursor:pointer">
                 <option value="custom">Custom</option>
@@ -1310,6 +1310,26 @@ function sc(u){return{x:{ticks:{color:"#475569",font:{size:10}},grid:GR},y:{tick
 // Config para zoom + pan en charts de series temporales (Ctrl+rueda, pinch, drag).
 const ZCFG={pan:{enabled:true,mode:'x',threshold:5},zoom:{wheel:{enabled:true,modifierKey:'ctrl'},pinch:{enabled:true},mode:'x'}};
 let portfolioChartPrimary='__patrimonio';
+const incomeChartHiddenIds=new Set();
+function rollingIncomeAverage12(allEntries,targetEntries,assets,p){
+  if(!assets.length)return targetEntries.map(()=>null);
+  return targetEntries.map(entry=>{
+    const current=entry.year*12+entry.month;
+    const months=allEntries.filter(item=>{
+      const index=item.year*12+item.month;
+      return index>=current-11&&index<=current;
+    });
+    return months.length?months.reduce((sum,item)=>sum+assets.reduce((total,asset)=>total+incomeAssetValue(item,p,asset),0),0)/months.length:null;
+  });
+}
+function refreshIncomeChartAverage(chart,allEntries,targetEntries,assets,p){
+  const visible=assets.filter((asset,index)=>chart.isDatasetVisible(index));
+  const average=rollingIncomeAverage12(allEntries,targetEntries,visible,p);
+  const line=chart.data.datasets[assets.length];
+  line.data=average;
+  const latest=average.at(-1);
+  line.label=`Media móvil 12m${Number.isFinite(latest)?` (${fmt(latest)})`:''}`;
+}
 let portfolioChartCompare='__none';
 
 function onPortfolioChartSelection(){
@@ -1378,11 +1398,25 @@ function validCompanyCapitalEvent(event){
 }
 function companyCapitalEvents(p){
   const capital=p.companyCapital||{},events=[];
-  if(validCompanyCapitalEvent(capital.acquisition))events.push({...capital.acquisition,type:'acquisition'});
+  const monthly=new Map();
+  (p.entries||[]).forEach(entry=>{
+    if(!Object.hasOwn(entry,'emp_compra'))return;
+    const amount=parseMoneyValue(entry.emp_compra);
+    if(Number.isFinite(amount)&&amount>=0)monthly.set(companyMonthKey(entry),amount);
+  });
+  if(validCompanyCapitalEvent(capital.acquisition)&&!monthly.has(capital.acquisition.date.slice(0,7)))
+    events.push({...capital.acquisition,type:'acquisition'});
   (Array.isArray(capital.contributions)?capital.contributions:[]).filter(validCompanyCapitalEvent)
+    .filter(event=>!monthly.has(event.date.slice(0,7)))
     .forEach(event=>events.push({...event,type:'contribution'}));
+  monthly.forEach((amount,key)=>{if(amount>0)events.push({date:`${key}-01`,amount,type:key==='2024-05'?'acquisition':'contribution'});});
   return events.sort((a,b)=>a.date.localeCompare(b.date));
 }
+function companyMonthlyPurchaseAt(p,monthKey){
+  return companyCapitalEvents(p).filter(event=>event.date.slice(0,7)===monthKey)
+    .reduce((sum,event)=>sum+parseMoneyValue(event.amount),0);
+}
+function companyInitialPurchase(p){return companyCapitalEvents(p).find(event=>event.type==='acquisition')||null;}
 function companyCapitalAt(p,monthKey){
   return companyCapitalEvents(p).filter(event=>event.date.slice(0,7)<=monthKey)
     .reduce((sum,event)=>sum+parseMoneyValue(event.amount),0);
@@ -1393,7 +1427,7 @@ function companyDividendAt(p,monthKey){
   return entry&&asset?incomeAssetValue(entry,p,asset):incomeBankAmount(p,monthKey,'income_ft_dividends_v1');
 }
 function companyDividendsThrough(p,monthKey){
-  const acquisition=p.companyCapital?.acquisition;
+  const acquisition=companyInitialPurchase(p);
   const firstMonth=validCompanyCapitalEvent(acquisition)?acquisition.date.slice(0,7):null;
   const months=new Set(Object.keys(p.gastos?.meses||{}));
   (p.entries||[]).forEach(e=>months.add(`${e.year}-${String(e.month+1).padStart(2,'0')}`));
@@ -1401,7 +1435,7 @@ function companyDividendsThrough(p,monthKey){
     .reduce((sum,key)=>sum+companyDividendAt(p,key),0);
 }
 function companyInvestmentResult(p,monthKey,participationValue){
-  const acquisition=p.companyCapital?.acquisition;
+  const acquisition=companyInitialPurchase(p);
   const invested=companyCapitalAt(p,monthKey);
   const dividends=companyDividendsThrough(p,monthKey);
   const ready=validCompanyCapitalEvent(acquisition)&&acquisition.date.slice(0,7)<=monthKey
@@ -1409,44 +1443,14 @@ function companyInvestmentResult(p,monthKey,participationValue){
   const result=ready?participationValue+dividends-invested:null;
   return {invested,dividends,result,pct:result!=null&&invested>0?result/invested*100:null};
 }
-function saveCompanyAcquisition(){
-  const p=prof();if(!p)return;
-  const event={date:document.getElementById('companyAcquisitionDate')?.value,
-    amount:document.getElementById('companyAcquisitionAmount')?.value};
-  if(!validCompanyCapitalEvent(event)){toast('Indica una fecha y un importe positivo para la compra','red');return;}
-  p.companyCapital=p.companyCapital||{contributions:[]};
-  p.companyCapital.acquisition={date:event.date,amount:parseMoneyValue(event.amount)};
-  save();renderDashboard();toast('✓ Coste de adquisición guardado','green');
-}
-function saveCompanyContribution(id){
-  const p=prof();if(!p)return;
-  const suffix=id||'New';
-  const event={date:document.getElementById(`companyContributionDate_${suffix}`)?.value,
-    amount:document.getElementById(`companyContributionAmount_${suffix}`)?.value};
-  if(!validCompanyCapitalEvent(event)){toast('Indica una fecha y un importe positivo para la aportación','red');return;}
-  p.companyCapital=p.companyCapital||{};
-  p.companyCapital.contributions=Array.isArray(p.companyCapital.contributions)?p.companyCapital.contributions:[];
-  const saved={id:id||uid(),date:event.date,amount:parseMoneyValue(event.amount)};
-  const index=p.companyCapital.contributions.findIndex(item=>item.id===id);
-  if(index>=0)p.companyCapital.contributions[index]=saved;
-  else p.companyCapital.contributions.push(saved);
-  save();renderDashboard();toast('✓ Aportación guardada','green');
-}
-function deleteCompanyContribution(id){
-  const p=prof();if(!Array.isArray(p?.companyCapital?.contributions)||!confirm('¿Eliminar esta aportación de capital?'))return;
-  p.companyCapital.contributions=p.companyCapital.contributions.filter(event=>event.id!==id);
-  save();renderDashboard();
-}
 function renderCompanyInvestmentPanel(p,entries){
   const el=document.getElementById('companyInvestmentPanel');if(!el)return;
   const latest=entries.at(-1),now=new Date();
   const monthKey=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
   const value=latest?calcEmp(latest,p):null;
   const metrics=companyInvestmentResult(p,monthKey,value);
-  const acquisition=p.companyCapital?.acquisition;
+  const acquisition=companyInitialPurchase(p);
   const initial=validCompanyCapitalEvent(acquisition)?parseMoneyValue(acquisition.amount):null;
-  const contributions=(Array.isArray(p.companyCapital?.contributions)?p.companyCapital.contributions:[])
-    .filter(event=>validCompanyCapitalEvent(event)&&/^[a-z0-9_]+$/i.test(event.id||''));
   const metric=(name,amount,color)=>`<div style="min-width:135px;flex:1"><div style="font-size:.65rem;color:#64748b">${name}</div><div style="font-size:.94rem;font-weight:700;color:${color}">${amount==null?'—':exactEuro(amount)}</div></div>`;
   el.innerHTML=`<div style="border-top:1px solid #1e2d3d;margin-top:12px;padding-top:12px">
     <div style="display:flex;gap:14px;flex-wrap:wrap">
@@ -1458,27 +1462,6 @@ function renderCompanyInvestmentPanel(p,entries){
         <div style="font-size:1rem;font-weight:700;color:${metrics.result==null?'#64748b':metrics.result>=0?'#4ade80':'#f87171'}">${metrics.result==null?'—':exactEuro(metrics.result)}</div>
         <div style="font-size:.65rem;color:#64748b">${metrics.pct==null?'Introduce el coste de adquisición':fPct(metrics.pct)+' sobre el capital invertido'}</div></div>
     </div>
-    <div style="font-size:.63rem;color:#475569;margin-top:6px">Valoración: último cierre ${latest?`${MO[latest.month]} ${latest.year}`:'sin datos'} · dividendos y capital: hasta ${MO[now.getMonth()]} ${now.getFullYear()}.</div>
-    <details style="margin-top:12px"><summary style="cursor:pointer;color:#94a3b8;font-size:.72rem">Editar adquisición y aportaciones</summary>
-      <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:end;margin-top:10px">
-        <label style="font-size:.68rem;color:#64748b">Fecha de compra<input class="inp" type="date" id="companyAcquisitionDate" value="${acquisition?.date||''}" style="margin-top:4px"></label>
-        <label style="font-size:.68rem;color:#64748b">Importe invertido (€)<input class="inp" type="number" min="0.01" step="0.01" id="companyAcquisitionAmount" value="${initial??''}" style="margin-top:4px"></label>
-        <button class="btn-ghost" onclick="saveCompanyAcquisition()">Guardar compra</button>
-      </div>
-      <div style="font-size:.68rem;color:#64748b;margin-top:12px">Aportaciones posteriores de capital</div>
-      ${contributions.map(event=>`<div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:6px">
-        <input class="inp" type="date" id="companyContributionDate_${event.id}" value="${event.date}" style="max-width:170px">
-        <input class="inp" type="number" min="0.01" step="0.01" id="companyContributionAmount_${event.id}" value="${parseMoneyValue(event.amount)}" style="max-width:160px">
-        <button class="btn-ghost" onclick="saveCompanyContribution('${event.id}')">Guardar</button>
-        <button class="btn-ghost" onclick="deleteCompanyContribution('${event.id}')" title="Eliminar aportación">×</button>
-      </div>`).join('')}
-      <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:6px">
-        <input class="inp" type="date" id="companyContributionDate_New" style="max-width:170px">
-        <input class="inp" type="number" min="0.01" step="0.01" id="companyContributionAmount_New" placeholder="Importe €" style="max-width:160px">
-        <button class="btn-ghost" onclick="saveCompanyContribution('')">+ Añadir</button>
-      </div>
-      <div style="font-size:.64rem;color:#475569;margin-top:8px">Los dividendos se leen de Ingresos y no se añaden al patrimonio por segunda vez.</div>
-    </details>
   </div>`;
 }
 function investmentAssetsForDashboard(p,ents,last){
@@ -1796,18 +1779,24 @@ function renderCharts(p){
     data:entsIng.map(e=>incomeAssetValue(e,p,a)),
     backgroundColor:ingAssets.length>1?(a.color+"bb"):ingColors[0],
     borderRadius:i===ingAssets.length-1?4:0,
-    stack:"ing",order:ingAssets.length-i+2
+    stack:"ing",order:ingAssets.length-i+2,hidden:incomeChartHiddenIds.has(a.id)
   }));
-  // Total y media adaptada
-  const ingTotal=entsIng.map(e=>ingAssets.reduce((sum,a)=>sum+incomeAssetValue(e,p,a),0));
-  const ingPositive=ingTotal.filter(v=>v>0);
-  const avgPeriod=ingPositive.length?ingPositive.reduce((s,v)=>s+v,0)/ingPositive.length:0;
-  const periodLabel = ingRangeSel === 'all' ? 'histórica' : (ingRangeSel === 'custom' ? 'periodo' : ingRangeSel);
+  const initialAverage=rollingIncomeAverage12(incomeEntries,entsIng,ingAssets.filter(a=>!incomeChartHiddenIds.has(a.id)),p);
+  const latestAverage=initialAverage.at(-1);
 
   charts["ing"]=new Chart(document.getElementById("cIng"),{type:"bar",data:{labels:lblIng,datasets:[
     ...ingDatasets,
-    {label:`Media ${periodLabel} (${fmt(avgPeriod)})`,data:Array(lblIng.length).fill(avgPeriod),type:"line",borderColor:"#f472b6",borderWidth:1.5,borderDash:[5,4],pointRadius:0,fill:false,order:0},
-  ]},options:{...opts,plugins:{legend:{labels:{color:"#475569",font:{size:10},boxWidth:10}},tooltip:{...TT,mode:"index",callbacks:{label:c=>c.dataset.type==="line"?`${c.dataset.label.split("(")[0].trim()}: ${fmt(c.parsed.y)}`:`${c.dataset.label}: ${fmt(c.parsed.y)}`}},zoom:ZCFG},scales:{...sc("€"),x:{...sc("€").x,stacked:true},y:{...sc("€").y,stacked:true}}}})
+    {label:`Media móvil 12m${Number.isFinite(latestAverage)?` (${fmt(latestAverage)})`:''}`,data:initialAverage,type:"line",borderColor:"#f472b6",borderWidth:1.5,borderDash:[5,4],pointRadius:0,fill:false,order:0},
+  ]},options:{...opts,plugins:{legend:{labels:{color:"#475569",font:{size:10},boxWidth:10},onClick:(_event,item,legend)=>{
+    const chart=legend.chart,index=item.datasetIndex;
+    chart.setDatasetVisibility(index,!chart.isDatasetVisible(index));
+    if(index<ingAssets.length){
+      if(chart.isDatasetVisible(index))incomeChartHiddenIds.delete(ingAssets[index].id);
+      else incomeChartHiddenIds.add(ingAssets[index].id);
+      refreshIncomeChartAverage(chart,incomeEntries,entsIng,ingAssets,p);
+    }
+    chart.update();
+  }},tooltip:{...TT,mode:"index",callbacks:{label:c=>c.dataset.type==="line"?`${c.dataset.label.split("(")[0].trim()}: ${fmt(c.parsed.y)}`:`${c.dataset.label}: ${fmt(c.parsed.y)}`}},zoom:ZCFG},scales:{...sc("€"),x:{...sc("€").x,stacked:true},y:{...sc("€").y,stacked:true}}}})
 
   // ── Comparativa interanual ──
   renderInteranual(p);
@@ -3815,7 +3804,7 @@ function renderFormFields(prefill){
         <div><div class="fld-lbl" style="color:#f472b6">Beneficio empresa este mes (€)</div><input class="inp" type="number" id="fi_emp_ben_mes" placeholder="0" oninput="this.dataset.companyEdited='1';updateFP()" value="${Number.isFinite(originalCompanyBenefit(prefill))?originalCompanyBenefit(prefill):''}"></div>
         <div><div class="fld-lbl" style="color:#e879f9">Posición neta empresa (€)</div><input class="inp" type="number" id="fi_emp_caja" placeholder="Caja + inversiones − deuda" oninput="this.dataset.companyEdited='1';updateFP()" value="${prefill?.emp_caja??''}"></div>
       </div>
-      ${year===2024&&month===4?`<div style="margin-top:10px;max-width:240px"><div class="fld-lbl" style="color:#60a5fa">Compra Full Training (€)</div><input class="inp" type="number" min="0" step="0.01" id="fi_emp_compra" value="${p.companyCapital?.acquisition?.date?.slice(0,7)==='2024-05'?parseMoneyValue(p.companyCapital.acquisition.amount):''}"></div>`:''}
+      <div style="margin-top:10px;max-width:240px"><div class="fld-lbl" style="color:#60a5fa">Compra (€)</div><input class="inp" type="number" min="0" step="0.01" id="fi_emp_compra" value="${companyMonthlyPurchaseAt(p,`${year}-${String(month+1).padStart(2,'0')}`)||''}"></div>
       <div class="formula-box hidden" id="formulaBox"></div>
       <div style="margin-top:8px;padding:6px 10px;background:#080d1a;border:1px dashed #1e2d4a;border-radius:8px;cursor:pointer;" onclick="document.getElementById('legacyBen12Wrap').classList.toggle('hidden')">
         <span style="font-size:.68rem;color:#334155">▸ Beneficio 12 meses manual (histórico)</span>
@@ -3946,17 +3935,18 @@ function submitForm(){
   const noteEl=document.getElementById("fi_note");if(noteEl)entry.note=noteEl.value.trim();
   const deudaEl=document.getElementById("fi_deuda");if(deudaEl)entry.deuda=deudaEl.value?parseMoneyValue(deudaEl.value)||0:0;
   const purchaseEl=document.getElementById('fi_emp_compra');
-  const purchaseRaw=year===2024&&month===4&&purchaseEl?purchaseEl.value.trim():'';
+  const purchaseRaw=purchaseEl?purchaseEl.value.trim():'';
   const purchaseAmount=purchaseRaw?parseMoneyValue(purchaseRaw):null;
-  if(purchaseRaw&&(!Number.isFinite(purchaseAmount)||purchaseAmount<=0)){toast('Importe de compra inválido','red');return;}
+  if(purchaseRaw&&(!Number.isFinite(purchaseAmount)||purchaseAmount<0)){toast('Importe de compra inválido','red');return;}
+  if(purchaseEl){
+    const monthKey=`${year}-${String(month+1).padStart(2,'0')}`;
+    const current=companyMonthlyPurchaseAt(p,monthKey);
+    if(purchaseAmount===null){if(current>0||Object.hasOwn(entry,'emp_compra'))entry.emp_compra=0;}
+    else if(Math.abs(purchaseAmount-current)>0.005||Object.hasOwn(entry,'emp_compra'))entry.emp_compra=purchaseAmount;
+  }
   
   if(editKey){p.entries=p.entries.map(e=>e.key===editKey?entry:e);editKey=null;}
   else{const idx=p.entries.findIndex(e=>e.key===key);if(idx>=0){if(!confirm(`Ya existe ${MO[month]} ${year}. ¿Sobreescribir?`))return;p.entries[idx]=entry;}else p.entries.push(entry);}
-  if(purchaseAmount!==null){
-    const prior=p.companyCapital?.acquisition;
-    p.companyCapital=p.companyCapital||{contributions:[]};
-    p.companyCapital.acquisition={date:prior?.date?.slice(0,7)==='2024-05'?prior.date:'2024-05-01',amount:purchaseAmount};
-  }
   p.entries.sort((a,b)=>a.year!==b.year?a.year-b.year:a.month-b.month);
   save();toast("✓ Registro guardado","green");showTab("dashboard");
 }

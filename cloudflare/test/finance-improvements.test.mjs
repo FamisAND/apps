@@ -472,6 +472,24 @@ test('ingresos nuevos separan sueldo, dividendo de Full Training y distribución
   assert.equal(JSON.stringify(p.gastos),originalBank);
 });
 
+test('la media móvil de 12 meses usa las categorías visibles y conserva meses anteriores al filtro',()=>{
+  const src=between(pat,'const incomeChartHiddenIds','let portfolioChartCompare');
+  const ctx=context(src,{incomeAssetValue:(entry,_profile,asset)=>entry.values[asset.id]||0,fmt:v=>`${v.toFixed(0)} €`});
+  const salary={id:'salary'},dividends={id:'dividends'},assets=[salary,dividends];
+  const entries=Array.from({length:13},(_,index)=>({year:2025+Math.floor(index/12),month:index%12,
+    values:{salary:1000,dividends:index===11?1200:0}}));
+  const chart={data:{datasets:[{},{},{}]},visible:[true,true,true],isDatasetVisible(index){return this.visible[index]}};
+  ctx.refreshIncomeChartAverage(chart,entries,[entries[12]],assets,{});
+  assert.equal(chart.data.datasets[2].data[0],1100);
+  assert.match(chart.data.datasets[2].label,/1100 €/);
+  chart.visible[0]=false;
+  ctx.refreshIncomeChartAverage(chart,entries,[entries[12]],assets,{});
+  assert.equal(chart.data.datasets[2].data[0],100);
+  chart.visible[1]=false;
+  ctx.refreshIncomeChartAverage(chart,entries,[entries[12]],assets,{});
+  assert.equal(chart.data.datasets[2].data[0],null);
+});
+
 test('reimportar el mismo extracto no puede duplicar los abonos clasificados',()=>{
   const source=between(pat,'function bankImportFingerprint','// Parsea las filas');
   const ctx=context(source);
@@ -508,57 +526,59 @@ test('clasificar un abono bancario activa solo ese ingreso y conserva los demás
   assert.equal(p.gastos.meses['2026-11'].transacciones[1].categoriaId,'cat_otros');
 });
 
-test('la compra y las aportaciones de Full Training solo se guardan al pulsar sus botones',()=>{
+test('el dashboard conserva las compras históricas sin mostrar el editor ni duplicar un mes sustituido',()=>{
   const source=between(pat,'const INCOME_CATEGORIES','// ── Patrimonio (excluye ingresos')+
     between(pat,'function validCompanyCapitalEvent','function investmentAssetsForDashboard');
   const panel={innerHTML:''};
-  const fields={companyInvestmentPanel:panel,companyAcquisitionDate:{value:'2024-09-12'},
-    companyAcquisitionAmount:{value:'10000'},companyContributionDate_New:{value:'2025-03-05'},
-    companyContributionAmount_New:{value:'2000'}};
-  const p={sections:[{id:'s_ing',title:'Ingresos',assets:[]}],entries:[],empresaSection:{enabled:true}};
-  let saves=0;
-  const ctx=context(source,{parseMoneyValue:money,prof:()=>p,document:{getElementById:id=>fields[id]||null},
-    calcEmp:()=>30000,exactEuro:v=>String(v),fPct:v=>String(v),uid:()=> 'added1',
-    MO:['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'],
-    save:()=>{saves++},renderDashboard:()=>{},toast:()=>{}});
+  const p={sections:[{id:'s_ing',title:'Ingresos',assets:[]}],entries:[],empresaSection:{enabled:true},
+    companyCapital:{acquisition:{date:'2024-05-01',amount:39087.30},contributions:[{id:'old',date:'2025-03-05',amount:2000}]}};
+  const original=JSON.stringify(p.companyCapital);
+  const ctx=context(source,{parseMoneyValue:money,companyMonthKey:e=>`${e.year}-${String(e.month+1).padStart(2,'0')}`,
+    document:{getElementById:id=>id==='companyInvestmentPanel'?panel:null},
+    calcEmp:()=>30000,exactEuro:v=>String(v),fPct:v=>String(v),
+    MO:['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic']});
   ctx.renderCompanyInvestmentPanel(p,[]);
-  assert.equal(p.companyCapital,undefined);
-  assert.equal(saves,0);
-  ctx.saveCompanyAcquisition();
-  assert.equal(p.companyCapital.acquisition.date,'2024-09-12');
-  assert.equal(p.companyCapital.acquisition.amount,10000);
-  assert.equal(saves,1);
-  ctx.saveCompanyContribution('');
-  assert.equal(p.companyCapital.contributions.length,1);
-  assert.equal(p.companyCapital.contributions[0].amount,2000);
-  assert.equal(saves,2);
+  assert.doesNotMatch(panel.innerHTML,/Editar adquisición|Guardar compra|Aportaciones posteriores|Fecha de compra/);
+  assert.equal(ctx.companyCapitalAt(p,'2025-03'),41087.30);
+  p.entries.push({year:2025,month:2,emp_compra:2500});
+  assert.equal(ctx.companyCapitalAt(p,'2025-03'),41587.30);
+  p.entries.push({year:2024,month:4,emp_compra:39087.30});
+  assert.equal(ctx.companyCapitalAt(p,'2025-03'),41587.30);
+  assert.equal(JSON.stringify(p.companyCapital),original);
 });
 
-test('la compra de mayo de 2024 se registra una vez desde el formulario mensual sin alterar sus importes',()=>{
+test('Compra mensual sustituye el dato anterior del mes sin alterar beneficio, caja ni deuda',()=>{
   const entry={key:'2024-4',year:2024,month:4,assets:{},emp_ben_mes:'5400',emp_caja:'18000',deuda:2500};
-  const p={sections:[],entries:[structuredClone(entry)],empresaSection:{enabled:true,title:'Full Training',per:4,participacion:49}};
+  const p={sections:[],entries:[structuredClone(entry)],empresaSection:{enabled:true,title:'Full Training',per:4,participacion:49},
+    companyCapital:{acquisition:{date:'2024-05-01',amount:39087.30},contributions:[]}};
   const container={children:[],innerHTML:'',appendChild(node){this.children.push(node);}};
   const fields={fMonth:{value:'4'},fYear:{value:'2024'},formFields:container,fi_emp_compra:{value:'39087.30'}};
   const document={getElementById:id=>fields[id]||null,createElement:tag=>({tag,children:[],style:{},innerHTML:'',appendChild(node){this.children.push(node);}})};
-  const src=between(pat,'function renderFormFields','function updateFP')+between(pat,'function submitForm','function delEntry');
+  const src=between(pat,'function validCompanyCapitalEvent','function renderCompanyInvestmentPanel')+
+    between(pat,'function renderFormFields','function updateFP')+between(pat,'function submitForm','function delEntry');
   let saves=0;
   const ctx=context(src,{prof:()=>p,document,profileAssets:()=>[],ingSection:()=>null,
     getPreviousEntryForForm:()=>null,isNewIncomeAsset:()=>false,isDividendIncomeAsset:()=>false,
     empPer:()=>4,empPart:()=>.49,originalCompanyBenefit:e=>Number(e?.emp_ben_mes),
-    parseMoneyValue:money,MO:['Ene','Feb','Mar','Abr','May'],editKey:'2024-4',
+    parseMoneyValue:money,companyMonthKey:e=>`${e.year}-${String(e.month+1).padStart(2,'0')}`,
+    MO:['Ene','Feb','Mar','Abr','May','Jun'],editKey:'2024-4',
     setTimeout:()=>{},updateFP:()=>{},save:()=>{saves++},toast:()=>{},showTab:()=>{}});
   ctx.renderFormFields(p.entries[0]);
-  assert.match(container.children.map(node=>node.innerHTML).join(' '),/id="fi_emp_compra"/);
-  assert.equal(p.companyCapital,undefined);
+  assert.match(container.children.map(node=>node.innerHTML).join(' '),/Compra \(€\).*id="fi_emp_compra"[^>]*value="39087.3"/);
   ctx.submitForm();
   assert.equal(saves,1);
-  assert.deepEqual({...p.companyCapital.acquisition},{date:'2024-05-01',amount:39087.30});
+  assert.equal(Object.hasOwn(p.entries[0],'emp_compra'),false);
+  fields.fi_emp_compra.value='40000';ctx.editKey='2024-4';ctx.submitForm();
+  assert.equal(p.entries[0].emp_compra,40000);
+  assert.equal(ctx.companyCapitalAt(p,'2024-05'),40000);
+  assert.equal(p.companyCapital.acquisition.amount,39087.30);
   assert.equal(p.entries[0].emp_ben_mes,entry.emp_ben_mes);
   assert.equal(p.entries[0].emp_caja,entry.emp_caja);
   assert.equal(p.entries[0].deuda,entry.deuda);
-  ctx.editKey='2024-4';ctx.submitForm();
-  assert.equal(p.companyCapital.acquisition.amount,39087.30);
-  assert.equal(p.companyCapital.contributions.length,0);
+  fields.fMonth.value='5';fields.fi_emp_compra.value='1000';ctx.editKey=null;ctx.submitForm();
+  assert.equal(ctx.companyCapitalAt(p,'2024-06'),41000);
+  ctx.editKey='2024-5';fields.fi_emp_compra.value='1000';ctx.submitForm();
+  assert.equal(ctx.companyCapitalAt(p,'2024-06'),41000);
 });
 
 test('Patrimonio muestra el cambio anual observado aunque cambie la cartera activa',()=>{
