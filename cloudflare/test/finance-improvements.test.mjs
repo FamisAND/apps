@@ -436,6 +436,11 @@ test('ingresos nuevos separan sueldo, dividendo de Full Training y distribución
   assert.equal(ctx.ingValue(p.entries[0],p),2645); // legado 125 + banco 2520
   assert.equal(ctx.ingValue(p.entries[1],p),750); // manual sustituye banco 700
   assert.equal(ctx.companyDividendsThrough(p,'2026-11'),1250);
+  const earlier={...p,gastos:{meses:{...p.gastos.meses,'2025-12':{transacciones:[
+    {importe:100,categoriaId:'cat_income_ft_dividends_v1',excluido:false}
+  ]}}}};
+  assert.equal(ctx.companyDividendsThrough(earlier,'2026-11'),1250);
+  assert.equal(ctx.companyDividendsThrough(earlier,'2025-12'),0);
   const incomeMonths=ctx.incomeMonthRecords(p,[]);
   assert.deepEqual(Array.from(incomeMonths,e=>`${e.year}-${String(e.month+1).padStart(2,'0')}`),['2026-10','2026-11','2026-12']);
   assert.equal(ctx.ingValue(incomeMonths[2],p),3000);

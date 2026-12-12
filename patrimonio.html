@@ -1379,9 +1379,11 @@ function companyDividendAt(p,monthKey){
   return entry&&asset?incomeAssetValue(entry,p,asset):incomeBankAmount(p,monthKey,'income_ft_dividends_v1');
 }
 function companyDividendsThrough(p,monthKey){
+  const acquisition=p.companyCapital?.acquisition;
+  const firstMonth=validCompanyCapitalEvent(acquisition)?acquisition.date.slice(0,7):null;
   const months=new Set(Object.keys(p.gastos?.meses||{}));
   (p.entries||[]).forEach(e=>months.add(`${e.year}-${String(e.month+1).padStart(2,'0')}`));
-  return [...months].filter(key=>/^\d{4}-\d{2}$/.test(key)&&key<=monthKey)
+  return [...months].filter(key=>/^\d{4}-\d{2}$/.test(key)&&key<=monthKey&&(!firstMonth||key>=firstMonth))
     .reduce((sum,key)=>sum+companyDividendAt(p,key),0);
 }
 function companyInvestmentResult(p,monthKey,participationValue){
