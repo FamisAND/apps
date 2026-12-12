@@ -4204,8 +4204,9 @@ function renderAjustes(){
 
 function buildSectionsUI(){
   const wrap=document.getElementById("secWrap");if(!wrap)return;
+  const p=prof();
   // Compta arxivades per al toggle de visualització
-  const totalArxiv=tmpSections.reduce((s,sec)=>s+sec.assets.filter(a=>a.archived).length,0);
+  const totalArxiv=tmpSections.reduce((s,sec)=>s+sec.assets.filter(a=>a.archived&&!isLegacyIncomeAsset(p,a)).length,0);
   const showArxiv=localStorage.getItem('patShowArchived')==='1';
   wrap.innerHTML=`<div class="sett-hdr" style="margin-bottom:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
     <span style="flex:1">Secciones y activos</span>
@@ -4219,6 +4220,7 @@ function buildSectionsUI(){
     const ordered=sec.assets.map((a,ai)=>({a,ai})).sort((x,y)=>(x.a.archived?1:0)-(y.a.archived?1:0));
     let renderedAnyArchived=false;
     ordered.forEach(({a,ai})=>{
+      if(isLegacyIncomeAsset(p,a))return;
       if(a.archived && !showArxiv) return;
       if(a.archived && !renderedAnyArchived){
         const sep=document.createElement("div");
