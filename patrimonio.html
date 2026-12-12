@@ -661,7 +661,20 @@ function ensureIncomeCategories(p){
   });
 }
 function isNewIncomeAsset(a){return INCOME_CATEGORIES.some(category=>category.id===a?.id);}
-function isLegacyIncomeAsset(p,a){return isIncomeAsset(p,a)&&!isNewIncomeAsset(a);}
+function legacyIncomeCategory(p,a){
+  if(!isIncomeAsset(p,a)||isNewIncomeAsset(a))return null;
+  const name=normLabel(a.name).trim();
+  if(name==='ingresos mensuales'||name==='ingresos')return 'income_salary_v1';
+  if(name==='dividendos'||name==='dividendos cobrados')return 'income_investments_v1';
+  return null;
+}
+function isLegacyIncomeAsset(p,a){return legacyIncomeCategory(p,a)!==null;}
+function legacyIncomeSources(p,categoryId){return profileAssets(p).filter(a=>legacyIncomeCategory(p,a)===categoryId);}
+function legacyIncomeValue(entry,p,categoryId){
+  const values=legacyIncomeSources(p,categoryId).map(a=>parseMoneyValue((entry.assets||{})[a.id]))
+    .filter(Number.isFinite);
+  return values.length?values.reduce((sum,value)=>sum+value,0):NaN;
+}
 function normLabel(s){return String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();}
 function assetSectionOf(p,a){return (p.sections||[]).find(sec=>(sec.assets||[]).some(x=>x.id===a.id));}
 function isIncomeSection(sec){
@@ -676,7 +689,7 @@ function isIncomeAsset(p,a){
   const txt=normLabel(a?.name);
   return isIncomeSection(assetSectionOf(p,a))||txt==="ingresos mensuales"||txt==="ingresos"||txt==="dividendos cobrados";
 }
-function isDividendIncomeAsset(p,a){return isIncomeAsset(p,a)&&normLabel(a.name).includes('dividend');}
+function isDividendIncomeAsset(p,a){return a?.id==='income_ft_dividends_v1';}
 function isBankAsset(p,a){
   const txt=normLabel(a?.name);
   return isBankSection(assetSectionOf(p,a))||txt.includes("cuenta bancaria")||txt==="cash"||txt.includes("liquidez")||txt.includes("ahorro");
@@ -705,11 +718,12 @@ function incomeAssetValue(entry,p,asset){
   const manual=parseMoneyValue((entry.assets||{})[asset.id]);
   if(Number.isFinite(manual))return manual;
   if(!isNewIncomeAsset(asset))return 0;
+  const legacy=legacyIncomeValue(entry,p,asset.id);
+  if(Number.isFinite(legacy))return legacy;
   return incomeBankAmount(p,`${entry.year}-${String(entry.month+1).padStart(2,'0')}`,asset.id);
 }
-function legacyIncomeAt(entry,p){return profileAssets(p).filter(a=>isLegacyIncomeAsset(p,a))
-  .reduce((sum,a)=>sum+(parseMoneyValue((entry.assets||{})[a.id])||0),0);}
-function ingValue(entry,p){return profileAssets(p).filter(a=>isIncomeAsset(p,a)).reduce((sum,a)=>sum+incomeAssetValue(entry,p,a),0);}
+function ingValue(entry,p){return profileAssets(p).filter(a=>isIncomeAsset(p,a)&&!isLegacyIncomeAsset(p,a))
+  .reduce((sum,a)=>sum+incomeAssetValue(entry,p,a),0);}
 function incomeMonthRecords(p,baseEntries=completeEntries(p)){
   const now=new Date(),max=now.getFullYear()*12+now.getMonth();
   const byMonth=new Map(baseEntries.map(e=>[`${e.year}-${String(e.month+1).padStart(2,'0')}`,e]));
@@ -1748,8 +1762,8 @@ function renderCharts(p){
   dChart("ing");
   const sec=ingSection(p);
   const incomeEntries=incomeMonthRecords(p,ents);
-  const ingAssets=sec?(sec.assets||[]).filter(a=>isNewIncomeAsset(a)
-    ||incomeEntries.some(e=>Number.isFinite(parseMoneyValue((e.assets||{})[a.id])))):[];
+  const ingAssets=sec?(sec.assets||[]).filter(a=>!isLegacyIncomeAsset(p,a)&&(isNewIncomeAsset(a)
+    ||incomeEntries.some(e=>Number.isFinite(parseMoneyValue((e.assets||{})[a.id]))))):[];
   const ingColors=["rgba(250,204,21,.75)","rgba(251,191,36,.75)","rgba(234,179,8,.75)","rgba(161,98,7,.75)","rgba(217,119,6,.75)"];
 
   // Poblar selector de años para Ingresos (años con datos en ents)
@@ -1778,7 +1792,7 @@ function renderCharts(p){
 
   // Datasets por tipo
   const ingDatasets=ingAssets.map((a,i)=>({
-    label:isLegacyIncomeAsset(p,a)?`${a.name} (histórico sin clasificar)`:a.name,
+    label:a.name,
     data:entsIng.map(e=>incomeAssetValue(e,p,a)),
     backgroundColor:ingAssets.length>1?(a.color+"bb"):ingColors[0],
     borderRadius:i===ingAssets.length-1?4:0,
@@ -2350,9 +2364,6 @@ function renderGastos(){
     <span style="color:#64748b">Ingresos clasificados:</span>
     ${bankIncome.map(item=>`<span style="color:${item.color}">${item.name}: ${exactEuro(item.amount)}</span>`).join('')}
   </div>`;
-  const entryForIncome=(p.entries||[]).find(e=>`${e.year}-${String(e.month+1).padStart(2,'0')}`===monthKey);
-  if(bankIncome.length&&entryForIncome&&legacyIncomeAt(entryForIncome,p)>0)summaryEl.innerHTML+=
-    `<div style="font-size:.68rem;color:#fbbf24;margin-bottom:12px">Hay ingresos anteriores sin clasificar este mes. Revisa si alguno corresponde a estos abonos para evitar contarlo dos veces.</div>`;
   renderGastosTagger(p, monthKey, monthData);
   renderGastosInsights(p, monthKey, monthData);
 
@@ -3449,13 +3460,14 @@ function renderHistorial(){
   empty.classList.add("hidden");
   const includeHidden=showArchivedHistory(p);
   const assetMap={};ents.forEach(e=>entryActiveAssets(e,p).forEach(a=>{
+    if(isLegacyIncomeAsset(p,a))return;
     if(assetMap[a.id])return;
     if(a.archived&&!includeHidden&&!isDividendIncomeAsset(p,a))return;
     if(a.archived&&!hasAssetValueInEntries(p,a.id,ents))return;
     assetMap[a.id]=a;
   }));
   (ingSection(p)?.assets||[]).filter(isNewIncomeAsset).forEach(a=>{
-    if(ents.some(e=>incomeAssetValue(e,p,a)>0||Number.isFinite(parseMoneyValue((e.assets||{})[a.id]))))assetMap[a.id]=a;
+    if(ents.some(e=>incomeAssetValue(e,p,a)>0||Number.isFinite(parseMoneyValue((e.assets||{})[a.id]))||Number.isFinite(legacyIncomeValue(e,p,a.id))))assetMap[a.id]=a;
   });
   const allA=Object.values(assetMap);
   const hasDeuda=ents.some(e=>e.deuda>0);
@@ -3480,7 +3492,7 @@ function renderHistorial(){
       const td=document.createElement("td");
       if(isNewIncomeAsset(a)){
         const value=incomeAssetValue(e,p,a);
-        if(value>0||Number.isFinite(parseMoneyValue((e.assets||{})[a.id]))){td.className="mono";td.style.color=a.color;td.textContent=fmt(value);}
+        if(value>0||Number.isFinite(parseMoneyValue((e.assets||{})[a.id]))||Number.isFinite(legacyIncomeValue(e,p,a.id))){td.className="mono";td.style.color=a.color;td.textContent=fmt(value);}
         else{td.style.cssText="color:#1e2d4a;font-size:.68rem";td.textContent="—";}
       }
       else if(active.find(x=>x.id===a.id)){td.className="mono";td.style.color=a.color;td.textContent=fmt(parseMoneyValue((e.assets||{})[a.id]));}
@@ -3688,7 +3700,7 @@ function renderFormFields(prefill){
   const p=prof();if(!p)return;
   const container=document.getElementById("formFields");container.innerHTML="";
   const ents=p.entries||[];
-  const currentActiveIds=profileAssets(p).filter(a=>!a.archived||isDividendIncomeAsset(p,a)||isNewIncomeAsset(a)).map(a=>a.id);
+  const currentActiveIds=profileAssets(p).filter(a=>!isLegacyIncomeAsset(p,a)&&(!a.archived||isDividendIncomeAsset(p,a)||isNewIncomeAsset(a))).map(a=>a.id);
   const prevEntryForForm=!prefill?getPreviousEntryForForm(p):null;
   let baseActiveIds;
   if(prefill){
@@ -3734,37 +3746,31 @@ function renderFormFields(prefill){
 
   p.sections.forEach(sec=>{
     // Filtrem arxivades — excepte si estem editant i tenen valor en aquesta entrada
-    const visibleAssets=sec.assets.filter(a=>!a.archived||isDividendIncomeAsset(p,a)||isNewIncomeAsset(a)||archivedWithDataIds.has(a.id));
+    const visibleAssets=sec.assets.filter(a=>!isLegacyIncomeAsset(p,a)&&(!a.archived||isDividendIncomeAsset(p,a)||isNewIncomeAsset(a)||archivedWithDataIds.has(a.id)));
     if(!visibleAssets.length)return;
     const wrap=document.createElement("div");wrap.className="form-sec";
     wrap.innerHTML=`<div class="form-sec-hdr">${sec.title}</div>`;
     const grid=document.createElement("div");grid.className="grid2";
     visibleAssets.forEach(a=>{
       const isIncome=ingIds.has(a.id);
-      const oldVal=prefill?(prefill.assets||{})[a.id]||"":isIncome?"":(prevEntryForForm?(prevEntryForForm.assets||{})[a.id]||"":"");
+      const savedValue=prefill?(prefill.assets||{})[a.id]:undefined;
+      const legacyValue=prefill&&isNewIncomeAsset(a)?legacyIncomeValue(prefill,p,a.id):NaN;
+      const oldVal=prefill
+        ?(savedValue!==undefined&&savedValue!==null?savedValue:(Number.isFinite(legacyValue)?legacyValue:""))
+        :(isIncome?"":(prevEntryForForm?(prevEntryForForm.assets||{})[a.id]||"":""));
       // Find previous entry value for reference
       const prevEntry=ents.length&&!prefill?ents[ents.length-1]:null;
       const prevVal=prevEntry?(prevEntry.assets||{})[a.id]||"":"";
       const cell=document.createElement("div");cell.id="fcell_"+a.id;
       const monthKey=`${document.getElementById('fYear')?.value}-${String(Number(document.getElementById('fMonth')?.value)+1).padStart(2,'0')}`;
       const bankAmount=isNewIncomeAsset(a)?incomeBankAmount(p,monthKey,a.id):0;
-      cell.innerHTML=`<div class="fld-lbl" style="color:${a.color}">${esc(a.name)}${isLegacyIncomeAsset(p,a)?' · anterior sin clasificar':''}</div>
+      cell.innerHTML=`<div class="fld-lbl" style="color:${a.color}">${esc(a.name)}</div>
         <input class="inp" type="number" id="fi_${a.id}" placeholder="${bankAmount?`Banco: ${exactEuro(bankAmount)}`:'0'}" value="${oldVal}">
         ${bankAmount?'<div style="font-size:.62rem;color:#64748b;margin-top:3px">Si escribes aquí, sustituye el total clasificado del banco para este mes.</div>':''}`;
       cell.style.opacity=activeState[a.id]?"1":"0.35";
       grid.appendChild(cell);
     });
     wrap.appendChild(grid);
-    if(isIncomeSection(sec)&&prefill&&legacyIncomeAt(prefill,p)>0&&INCOME_CATEGORIES.some(category=>{
-      const value=parseMoneyValue((prefill.assets||{})[category.id]);
-      const key=`${prefill.year}-${String(prefill.month+1).padStart(2,'0')}`;
-      return value>0||incomeBankAmount(p,key,category.id)>0;
-    })){
-      const note=document.createElement('div');
-      note.style.cssText='font-size:.67rem;color:#fbbf24;margin-top:8px';
-      note.textContent='Hay ingresos anteriores sin clasificar y nuevos ingresos este mes. Revisa los importes para evitar duplicados.';
-      wrap.appendChild(note);
-    }
     const tbox=document.createElement("div");tbox.className="month-note-box";
     tbox.innerHTML=`<div class="month-note-lbl">Activo este mes</div><div style="display:flex;flex-wrap:wrap">`;
     visibleAssets.forEach(a=>{
@@ -3775,7 +3781,7 @@ function renderFormFields(prefill){
       cb.onchange=()=>{activeState[a.id]=cb.checked;const cell=document.getElementById("fcell_"+a.id);if(cell)cell.style.opacity=cb.checked?"1":"0.35";};
       row.appendChild(cb);row.appendChild(lbl);tbox.appendChild(row);
     });
-    wrap.appendChild(tbox);
+    if(visibleAssets.some(a=>!isNewIncomeAsset(a)&&!isDividendIncomeAsset(p,a)))wrap.appendChild(tbox);
     container.appendChild(wrap);
   });
 
@@ -3890,13 +3896,22 @@ function submitForm(){
     const el=document.getElementById('fi_'+a.id);
     if(el)activeState[a.id]=el.value.trim()!=='';
   });
-  const allowedIds=new Set(editKey?profileAssets(p).map(a=>a.id):profileAssets(p).filter(a=>!a.archived||isDividendIncomeAsset(p,a)||isNewIncomeAsset(a)).map(a=>a.id));
+  const allowedIds=new Set(editKey?profileAssets(p).map(a=>a.id):profileAssets(p).filter(a=>!isLegacyIncomeAsset(p,a)&&(!a.archived||isDividendIncomeAsset(p,a)||isNewIncomeAsset(a))).map(a=>a.id));
   const activeIds=Object.keys(activeState).filter(id=>activeState[id]&&allowedIds.has(id));
   const previous=p.entries.find(e=>e.key===(editKey||key));
   const entry=previous?structuredClone(previous):{assets:{}};
   entry.key=key;entry.month=month;entry.year=year;
   entry.assets={...(entry.assets||{})};
   entry._activeAssets=[...new Set([...activeIds,...(previous?._activeAssets||[]).filter(id=>!document.getElementById('fi_'+id))])];
+  // Al editar un mes antiguo, trasladar solo sus ingresos al campo visible.
+  // El resto del histórico permanece intacto y nunca se suma dos veces.
+  if(previous)profileAssets(p).filter(isNewIncomeAsset).forEach(category=>{
+    const el=document.getElementById('fi_'+category.id);
+    if(!el)return;
+    const oldIds=legacyIncomeSources(p,category.id).map(a=>a.id);
+    oldIds.forEach(id=>delete entry.assets[id]);
+    entry._activeAssets=entry._activeAssets.filter(id=>!oldIds.includes(id));
+  });
   profileAssets(p).forEach(a=>{
     const el=document.getElementById("fi_"+a.id);
     if(el&&!(isNewIncomeAsset(a)&&el.value.trim()===''&&!Object.prototype.hasOwnProperty.call(entry.assets,a.id)))entry.assets[a.id]=el.value;

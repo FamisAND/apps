@@ -264,7 +264,7 @@ test('editar los campos de Empresa activa la alternativa manual en la vista prev
   let preview;
   const globals={prof:()=>p,document:{getElementById:id=>els[id]||null},
     calcEmpParts:e=>{preview=structuredClone(e);return {ben12:100,cajaTotal:200};},
-    empPer:()=>4,empPart:()=>.49,fmt:v=>String(v),profileAssets:()=>[],activeAssetsOf:()=>[],
+    empPer:()=>4,empPart:()=>.49,fmt:v=>String(v),profileAssets:()=>[],activeAssetsOf:()=>[],isNewIncomeAsset:()=>false,
     originalCompanyBenefit:e=>Number(e?.emp_ben_mes),parseMoneyValue:money,save:()=>{},toast:()=>{},showTab:()=>{},MO:['','','','','','','','','','','Nov'],confirm:()=>true,
     editKey:'2026-10'};
   const ctx=context(between(pat,'function updateFP','function openEdit')+
@@ -304,14 +304,18 @@ test('editar con Empresa oculta conserva Empresa, aportaciones, activos archivad
   assert.equal(e.note,'después');
 });
 
-test('Dividendos se registra como ingreso aunque IB Dividendos esté archivada, sin copiar el cobro anterior',()=>{
+test('Dividendos Full Training sigue activo con IB archivada y el dividendo antiguo se trata como distribución',()=>{
   const p={sections:[
     {id:'s_brokers',title:'Carteras',assets:[{id:'ib',name:'IB Dividendos',archived:true}]},
-    {id:'s_ing',title:'Ingresos',assets:[{id:'ing',name:'Ingresos mensuales'},{id:'div',name:'Dividendos ',archived:true,color:'#ff0'}]}
+    {id:'s_ing',title:'Ingresos',assets:[
+      {id:'ing',name:'Ingresos mensuales'},{id:'div',name:'Dividendos ',archived:true,color:'#ff0'},
+      {id:'income_salary_v1',name:'Salarios',color:'#facc15'},
+      {id:'income_ft_dividends_v1',name:'Dividendos Full Training',color:'#f472b6'},
+      {id:'income_investments_v1',name:'Distribuciones de inversiones',color:'#34d399'}]}
   ],entries:[{key:'2026-9',year:2026,month:9,assets:{div:'90'},_activeAssets:['ing']}],empresaSection:{enabled:false}};
   const container={children:[],innerHTML:'',appendChild(node){this.children.push(node);}};
   const fields={fMonth:{value:'10'},fYear:{value:'2026'},formFields:container,
-    fi_div:{value:'150'},fi_ing:{value:''}};
+    fi_income_ft_dividends_v1:{value:'150'},fi_income_salary_v1:{value:''},fi_income_investments_v1:{value:''}};
   const document={getElementById:id=>fields[id]||null,createElement:tag=>({tag,children:[],style:{},innerHTML:'',appendChild(node){this.children.push(node);}})};
   const src=between(pat,'function profileAssets','// ── Patrimonio (excluye ingresos')+
     between(pat,'function calcPat','function parseMoneyValue')+
@@ -321,19 +325,31 @@ test('Dividendos se registra como ingreso aunque IB Dividendos esté archivada, 
     parseMoneyValue:money,esc:v=>String(v),MO:['','','','','','','','','','','Nov'],
     editKey:null,save:()=>{},toast:()=>{},showTab:()=>{},confirm:()=>true});
   assert.equal(ctx.isDividendIncomeAsset(p,p.sections[0].assets[0]),false);
-  assert.equal(ctx.isDividendIncomeAsset(p,p.sections[1].assets[1]),true);
+  assert.equal(ctx.isDividendIncomeAsset(p,p.sections[1].assets[1]),false);
+  assert.equal(ctx.isDividendIncomeAsset(p,p.sections[1].assets[3]),true);
   ctx.renderFormFields();
   const rendered=container.children.flatMap(w=>w.children||[]).flatMap(g=>g.children||[]).map(c=>c.innerHTML).join(' ');
-  assert.match(rendered,/id="fi_div"[^>]*value=""/);
+  assert.match(rendered,/id="fi_income_ft_dividends_v1"[^>]*value=""/);
+  assert.doesNotMatch(rendered,/id="fi_div"|id="fi_ing"|anterior sin clasificar/i);
   assert.doesNotMatch(rendered,/id="fi_ib"/);
-  assert.equal(container._activeState.div,true);
+  assert.equal(container._activeState.income_ft_dividends_v1,true);
   ctx.submitForm();
   const saved=p.entries.at(-1);
-  assert.equal(saved.assets.div,'150');
-  assert.equal(saved._activeAssets.includes('div'),true);
+  assert.equal(saved.assets.income_ft_dividends_v1,'150');
+  assert.equal(saved._activeAssets.includes('income_ft_dividends_v1'),true);
   assert.equal(saved._activeAssets.includes('ib'),false);
   assert.equal(ctx.ingValue(saved,p),150);
+  assert.equal(ctx.incomeAssetValue(p.entries[0],p,p.sections[1].assets[4]),90);
+  assert.equal(ctx.incomeAssetValue(p.entries[0],p,p.sections[1].assets[3]),0);
   assert.equal(ctx.calcPat(saved,p),0);
+  ctx.renderFormFields(p.entries[0]);
+  const oldMonthFields=container.children.flatMap(w=>w.children||[]).flatMap(g=>g.children||[]).map(c=>c.innerHTML).join(' ');
+  assert.match(oldMonthFields,/id="fi_income_investments_v1"[^>]*value="90"/);
+  fields.fMonth.value='9';fields.fi_income_ft_dividends_v1.value='';fields.fi_income_investments_v1.value='90';
+  ctx.editKey='2026-9';ctx.submitForm();
+  assert.equal(p.entries[0].assets.income_investments_v1,'90');
+  assert.equal(Object.hasOwn(p.entries[0].assets,'div'),false);
+  assert.equal(ctx.ingValue(p.entries[0],p),90);
 });
 
 test('la proyección acepta 0 % y parte del último cierre, no del año actual',()=>{
@@ -433,7 +449,7 @@ test('ingresos nuevos separan sueldo, dividendo de Full Training y distribución
   assert.equal(ctx.incomeBankAmount(p,'2026-10','income_ft_dividends_v1'),500);
   assert.equal(ctx.incomeBankAmount(p,'2026-10','income_investments_v1'),20);
   assert.equal(ctx.incomeBankAmount(p,'2026-11','income_ft_dividends_v1'),1400);
-  assert.equal(ctx.ingValue(p.entries[0],p),2645); // legado 125 + banco 2520
+  assert.equal(ctx.ingValue(p.entries[0],p),625); // Salario 100 + distribución 25 + dividendo FT 500; banco no duplica los importes antiguos
   assert.equal(ctx.ingValue(p.entries[1],p),750); // manual sustituye banco 700
   assert.equal(ctx.companyDividendsThrough(p,'2026-11'),1250);
   const earlier={...p,gastos:{meses:{...p.gastos.meses,'2025-12':{transacciones:[
