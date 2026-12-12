@@ -3815,6 +3815,7 @@ function renderFormFields(prefill){
         <div><div class="fld-lbl" style="color:#f472b6">Beneficio empresa este mes (€)</div><input class="inp" type="number" id="fi_emp_ben_mes" placeholder="0" oninput="this.dataset.companyEdited='1';updateFP()" value="${Number.isFinite(originalCompanyBenefit(prefill))?originalCompanyBenefit(prefill):''}"></div>
         <div><div class="fld-lbl" style="color:#e879f9">Posición neta empresa (€)</div><input class="inp" type="number" id="fi_emp_caja" placeholder="Caja + inversiones − deuda" oninput="this.dataset.companyEdited='1';updateFP()" value="${prefill?.emp_caja??''}"></div>
       </div>
+      ${year===2024&&month===4?`<div style="margin-top:10px;max-width:240px"><div class="fld-lbl" style="color:#60a5fa">Compra Full Training (€)</div><input class="inp" type="number" min="0" step="0.01" id="fi_emp_compra" value="${p.companyCapital?.acquisition?.date?.slice(0,7)==='2024-05'?parseMoneyValue(p.companyCapital.acquisition.amount):''}"></div>`:''}
       <div class="formula-box hidden" id="formulaBox"></div>
       <div style="margin-top:8px;padding:6px 10px;background:#080d1a;border:1px dashed #1e2d4a;border-radius:8px;cursor:pointer;" onclick="document.getElementById('legacyBen12Wrap').classList.toggle('hidden')">
         <span style="font-size:.68rem;color:#334155">▸ Beneficio 12 meses manual (histórico)</span>
@@ -3944,9 +3945,18 @@ function submitForm(){
   }
   const noteEl=document.getElementById("fi_note");if(noteEl)entry.note=noteEl.value.trim();
   const deudaEl=document.getElementById("fi_deuda");if(deudaEl)entry.deuda=deudaEl.value?parseMoneyValue(deudaEl.value)||0:0;
+  const purchaseEl=document.getElementById('fi_emp_compra');
+  const purchaseRaw=year===2024&&month===4&&purchaseEl?purchaseEl.value.trim():'';
+  const purchaseAmount=purchaseRaw?parseMoneyValue(purchaseRaw):null;
+  if(purchaseRaw&&(!Number.isFinite(purchaseAmount)||purchaseAmount<=0)){toast('Importe de compra inválido','red');return;}
   
   if(editKey){p.entries=p.entries.map(e=>e.key===editKey?entry:e);editKey=null;}
   else{const idx=p.entries.findIndex(e=>e.key===key);if(idx>=0){if(!confirm(`Ya existe ${MO[month]} ${year}. ¿Sobreescribir?`))return;p.entries[idx]=entry;}else p.entries.push(entry);}
+  if(purchaseAmount!==null){
+    const prior=p.companyCapital?.acquisition;
+    p.companyCapital=p.companyCapital||{contributions:[]};
+    p.companyCapital.acquisition={date:prior?.date?.slice(0,7)==='2024-05'?prior.date:'2024-05-01',amount:purchaseAmount};
+  }
   p.entries.sort((a,b)=>a.year!==b.year?a.year-b.year:a.month-b.month);
   save();toast("✓ Registro guardado","green");showTab("dashboard");
 }

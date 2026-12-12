@@ -534,6 +534,33 @@ test('la compra y las aportaciones de Full Training solo se guardan al pulsar su
   assert.equal(saves,2);
 });
 
+test('la compra de mayo de 2024 se registra una vez desde el formulario mensual sin alterar sus importes',()=>{
+  const entry={key:'2024-4',year:2024,month:4,assets:{},emp_ben_mes:'5400',emp_caja:'18000',deuda:2500};
+  const p={sections:[],entries:[structuredClone(entry)],empresaSection:{enabled:true,title:'Full Training',per:4,participacion:49}};
+  const container={children:[],innerHTML:'',appendChild(node){this.children.push(node);}};
+  const fields={fMonth:{value:'4'},fYear:{value:'2024'},formFields:container,fi_emp_compra:{value:'39087.30'}};
+  const document={getElementById:id=>fields[id]||null,createElement:tag=>({tag,children:[],style:{},innerHTML:'',appendChild(node){this.children.push(node);}})};
+  const src=between(pat,'function renderFormFields','function updateFP')+between(pat,'function submitForm','function delEntry');
+  let saves=0;
+  const ctx=context(src,{prof:()=>p,document,profileAssets:()=>[],ingSection:()=>null,
+    getPreviousEntryForForm:()=>null,isNewIncomeAsset:()=>false,isDividendIncomeAsset:()=>false,
+    empPer:()=>4,empPart:()=>.49,originalCompanyBenefit:e=>Number(e?.emp_ben_mes),
+    parseMoneyValue:money,MO:['Ene','Feb','Mar','Abr','May'],editKey:'2024-4',
+    setTimeout:()=>{},updateFP:()=>{},save:()=>{saves++},toast:()=>{},showTab:()=>{}});
+  ctx.renderFormFields(p.entries[0]);
+  assert.match(container.children.map(node=>node.innerHTML).join(' '),/id="fi_emp_compra"/);
+  assert.equal(p.companyCapital,undefined);
+  ctx.submitForm();
+  assert.equal(saves,1);
+  assert.deepEqual({...p.companyCapital.acquisition},{date:'2024-05-01',amount:39087.30});
+  assert.equal(p.entries[0].emp_ben_mes,entry.emp_ben_mes);
+  assert.equal(p.entries[0].emp_caja,entry.emp_caja);
+  assert.equal(p.entries[0].deuda,entry.deuda);
+  ctx.editKey='2024-4';ctx.submitForm();
+  assert.equal(p.companyCapital.acquisition.amount,39087.30);
+  assert.equal(p.companyCapital.contributions.length,0);
+});
+
 test('Patrimonio muestra el cambio anual observado aunque cambie la cartera activa',()=>{
   const entries=[
     {year:2024,month:11,assets:{anterior:100}},
