@@ -291,7 +291,7 @@ test('editar con Empresa oculta conserva Empresa, aportaciones, activos archivad
   const els={fMonth:{value:'0'},fYear:{value:'2026'},formFields:{_activeState:{a:true}},fi_a:{value:'20'},fi_deuda:{value:'5'},fi_note:{value:'después'}};
   const ctx=context(between(pat,'function submitForm','function delEntry'),{
     prof:()=>p,document:{getElementById:id=>els[id]||null},editKey:'2026-0',
-    profileAssets:()=>[{id:'a'},{id:'arch',archived:true}],activeAssetsOf:()=>[{id:'a'}],isDividendIncomeAsset:()=>false,
+    profileAssets:()=>[{id:'a'},{id:'arch',archived:true}],activeAssetsOf:()=>[{id:'a'}],isDividendIncomeAsset:()=>false,isNewIncomeAsset:()=>false,
     parseMoneyValue:money,save:()=>{},toast:()=>{},showTab:()=>{},confirm:()=>true,MO:['Ene']
   });
   ctx.submitForm();ctx.editKey='2026-0';ctx.submitForm();
@@ -398,6 +398,119 @@ test('la variación principal usa patrimonio completo y conserva la vista de car
   assert.equal(ctx.selectPortfolioChartDatasets(portfolios,[],financial)[0],portfolios);
   p.empresaSection.enabled=true;
   assert.equal(ctx.calcPat(nov,p),82631.44);
+});
+
+test('ingresos nuevos separan sueldo, dividendo de Full Training y distribución sin duplicar el banco',()=>{
+  const source=between(pat,'function profileAssets','// ── Patrimonio (excluye ingresos')+
+    between(pat,'function validCompanyCapitalEvent','function investmentAssetsForDashboard');
+  const ctx=context(source,{parseMoneyValue:money,Date:class extends Date{constructor(...args){super(...(args.length?args:['2026-12-12T00:00:00Z']));}}});
+  const p={sections:[{id:'s_ing',title:'Ingresos',assets:[
+    {id:'old_income',name:'Ingresos mensuales',color:'#facc15'},
+    {id:'old_dividend',name:'Dividendos',color:'#fbbf24',archived:true}
+  ]}],entries:[
+    {year:2026,month:9,assets:{old_income:'100',old_dividend:'25'}},
+    {year:2026,month:10,assets:{income_ft_dividends_v1:'750'}}
+  ],gastos:{meses:{
+    '2026-10':{archivos:[{id:'a',tipo:'individual'}],transacciones:[
+      {archivoId:'a',importe:2000,categoriaId:'cat_income_salary_v1',excluido:false},
+      {archivoId:'a',importe:500,categoriaId:'cat_income_ft_dividends_v1',excluido:false},
+      {archivoId:'a',importe:20,categoriaId:'cat_income_investments_v1',excluido:false},
+      {archivoId:'a',importe:999,categoriaId:'cat_income_ft_dividends_v1',excluido:true}
+    ]},
+    '2026-11':{archivos:[{id:'b',tipo:'comun'}],transacciones:[
+      {archivoId:'b',importe:1400,categoriaId:'cat_income_ft_dividends_v1',excluido:false}
+    ]},
+    '2026-12':{archivos:[{id:'c',tipo:'individual'}],transacciones:[
+      {archivoId:'c',importe:3000,categoriaId:'cat_income_salary_v1',excluido:false}
+    ]}
+  }},companyCapital:{acquisition:{date:'2026-01-15',amount:10000},contributions:[
+    {id:'c1',date:'2026-11-02',amount:2000}
+  ]}};
+  const originalEntries=JSON.stringify(p.entries),originalBank=JSON.stringify(p.gastos);
+  ctx.ensureIncomeCategories(p);
+  assert.deepEqual(p.sections[0].assets.slice(0,2).map(a=>a.id),['old_income','old_dividend']);
+  assert.equal(ctx.incomeBankAmount(p,'2026-10','income_salary_v1'),2000);
+  assert.equal(ctx.incomeBankAmount(p,'2026-10','income_ft_dividends_v1'),500);
+  assert.equal(ctx.incomeBankAmount(p,'2026-10','income_investments_v1'),20);
+  assert.equal(ctx.incomeBankAmount(p,'2026-11','income_ft_dividends_v1'),1400);
+  assert.equal(ctx.ingValue(p.entries[0],p),2645); // legado 125 + banco 2520
+  assert.equal(ctx.ingValue(p.entries[1],p),750); // manual sustituye banco 700
+  assert.equal(ctx.companyDividendsThrough(p,'2026-11'),1250);
+  const incomeMonths=ctx.incomeMonthRecords(p,[]);
+  assert.deepEqual(Array.from(incomeMonths,e=>`${e.year}-${String(e.month+1).padStart(2,'0')}`),['2026-10','2026-11','2026-12']);
+  assert.equal(ctx.ingValue(incomeMonths[2],p),3000);
+  assert.equal(ctx.companyCapitalAt(p,'2026-10'),10000);
+  assert.equal(ctx.companyCapitalAt(p,'2026-11'),12000);
+  const result=ctx.companyInvestmentResult(p,'2026-11',30000);
+  assert.equal(result.result,19250);
+  assert.equal(result.invested,12000);
+  assert.equal(result.dividends,1250);
+  assert.ok(Math.abs(result.pct-160.4166666667)<1e-8);
+  assert.equal(ctx.validCompanyCapitalEvent({date:'2026-02-30',amount:100}),false);
+  assert.equal(JSON.stringify(p.entries),originalEntries);
+  assert.equal(JSON.stringify(p.gastos),originalBank);
+});
+
+test('reimportar el mismo extracto no puede duplicar los abonos clasificados',()=>{
+  const source=between(pat,'function bankImportFingerprint','// Parsea las filas');
+  const ctx=context(source);
+  const original=[{archivoId:'old',fecha:'2026-11-02',conceptoOrig:'DIV FULL TRAINING',importe:500},
+    {archivoId:'old',fecha:'2026-11-03',conceptoOrig:'SUELDO',importe:2000}];
+  const p={gastos:{meses:{'2026-11':{archivos:[{id:'old',nombre:'noviembre.xls'}],transacciones:original}}}};
+  const repeated=original.map(tx=>({...tx,archivoId:'new'}));
+  assert.equal(ctx.hasDuplicateBankImport(p,repeated,'noviembre.xls'),true);
+  assert.equal(ctx.hasDuplicateBankImport(p,repeated,'otra-cuenta.xls'),false);
+  assert.equal(ctx.hasDuplicateBankImport(p,[...repeated,{archivoId:'new',fecha:'2026-11-04',conceptoOrig:'ETF',importe:20}],'noviembre.xls'),false);
+  assert.equal(p.gastos.meses['2026-11'].transacciones.length,2);
+});
+
+test('clasificar un abono bancario activa solo ese ingreso y conserva los demás movimientos',()=>{
+  const source=between(pat,'const INCOME_CATEGORIES','function ingSection')+
+    between(pat,'function incomeBankAmount','function ingValue')+
+    between(pat,'function gastosInit','function gastoCuentaFactor')+
+    between(pat,'function isTransferCategoria','function isInternalTransferConcept')+
+    between(pat,'function updateGastoField','// ── Subida y parsing');
+  const p={gastos:{categorias:[{id:'cat_otros',name:'Otros'}],reglas:{},presupuestos:{},meses:{
+    '2026-11':{archivos:[{id:'a',tipo:'individual'}],transacciones:[
+      {id:'income',archivoId:'a',fecha:'2026-11-01',conceptoOrig:'DIV FT',importe:500,categoriaId:'',excluido:true},
+      {id:'expense',archivoId:'a',fecha:'2026-11-02',conceptoOrig:'COMPRA',importe:-30,categoriaId:'cat_otros',excluido:false}
+    ]}
+  }}};
+  const ctx=context(source,{parseMoneyValue:money,prof:()=>p,
+    document:{getElementById:()=>({value:'2026-11'})},save:()=>{},gastoRuleNorm:s=>s.toLowerCase()});
+  ctx.gastosInit(p);
+  assert.equal(p.gastos.categorias.filter(c=>c.kind==='income').length,3);
+  ctx.updateGastoField('income','categoriaId','cat_income_ft_dividends_v1');
+  assert.equal(p.gastos.meses['2026-11'].transacciones[0].excluido,false);
+  assert.equal(ctx.incomeBankAmount(p,'2026-11','income_ft_dividends_v1'),500);
+  assert.equal(p.gastos.meses['2026-11'].transacciones[1].importe,-30);
+  assert.equal(p.gastos.meses['2026-11'].transacciones[1].categoriaId,'cat_otros');
+});
+
+test('la compra y las aportaciones de Full Training solo se guardan al pulsar sus botones',()=>{
+  const source=between(pat,'const INCOME_CATEGORIES','// ── Patrimonio (excluye ingresos')+
+    between(pat,'function validCompanyCapitalEvent','function investmentAssetsForDashboard');
+  const panel={innerHTML:''};
+  const fields={companyInvestmentPanel:panel,companyAcquisitionDate:{value:'2024-09-12'},
+    companyAcquisitionAmount:{value:'10000'},companyContributionDate_New:{value:'2025-03-05'},
+    companyContributionAmount_New:{value:'2000'}};
+  const p={sections:[{id:'s_ing',title:'Ingresos',assets:[]}],entries:[],empresaSection:{enabled:true}};
+  let saves=0;
+  const ctx=context(source,{parseMoneyValue:money,prof:()=>p,document:{getElementById:id=>fields[id]||null},
+    calcEmp:()=>30000,exactEuro:v=>String(v),fPct:v=>String(v),uid:()=> 'added1',
+    MO:['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'],
+    save:()=>{saves++},renderDashboard:()=>{},toast:()=>{}});
+  ctx.renderCompanyInvestmentPanel(p,[]);
+  assert.equal(p.companyCapital,undefined);
+  assert.equal(saves,0);
+  ctx.saveCompanyAcquisition();
+  assert.equal(p.companyCapital.acquisition.date,'2024-09-12');
+  assert.equal(p.companyCapital.acquisition.amount,10000);
+  assert.equal(saves,1);
+  ctx.saveCompanyContribution('');
+  assert.equal(p.companyCapital.contributions.length,1);
+  assert.equal(p.companyCapital.contributions[0].amount,2000);
+  assert.equal(saves,2);
 });
 
 test('Patrimonio muestra el cambio anual observado aunque cambie la cartera activa',()=>{
