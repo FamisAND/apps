@@ -413,7 +413,7 @@ const trainingAccessReady=DashboardAuth.gate({ section: 'training', title: 'Full
       </div>
     </div>
     <div style="background:var(--card2);border:1px solid var(--border2);border-radius:2px;padding:12px;margin-bottom:9px;">
-      <div style="font-size:.58rem;text-transform:uppercase;letter-spacing:.12em;color:var(--yellow);font-weight:700;margin-bottom:8px;">Condiciones iniciales</div>
+      <div style="font-size:.58rem;text-transform:uppercase;letter-spacing:.12em;color:var(--yellow);font-weight:700;margin-bottom:8px;">Condiciones económicas</div>
       <div class="fld" style="margin:0 0 10px 0">
         <label>Modo de retribución</label>
         <select class="inp" id="mb_modo" onchange="_mbModoChange()">
@@ -432,6 +432,7 @@ const trainingAccessReady=DashboardAuth.gate({ section: 'training', title: 'Full
         <div id="mb_tramos_rows"></div>
         <button type="button" class="btn btn-ghost" style="padding:4px 10px;font-size:.7rem;margin-top:4px;" onclick="_mbAddTramo()">+ Añadir tramo</button>
       </div>
+      <div class="fld" style="margin:10px 0 0 0"><label>Aplicar sueldo desde la mensualidad</label><input class="inp" type="month" id="mb_effective_month"></div>
       <div class="fld" style="margin:10px 0 0 0"><label>Horas deseadas/semana</label><input class="inp" type="number" id="mb_desiredHours" placeholder="0" step="0.5"></div>
       <label style="display:flex;align-items:center;gap:8px;margin-top:8px;cursor:pointer;font-size:.72rem;">
         <input type="checkbox" id="mb_showInDashboard" style="width:16px;height:16px;cursor:pointer;accent-color:var(--yellow);">
@@ -477,7 +478,7 @@ const trainingAccessReady=DashboardAuth.gate({ section: 'training', title: 'Full
       <div id="cond_tramos_rows"></div>
       <button type="button" class="btn btn-ghost" style="margin-top:4px;font-size:.74rem;padding:5px 12px;" onclick="_condAddTramo()">+ Añadir tramo</button>
     </div>
-    <div class="fld"><label>Vigente desde</label><input class="inp" type="date" id="cond_date" onchange="updateConditionEffectiveHint()"><div id="condEffectiveHint" style="font-size:.72rem;color:var(--muted);margin-top:4px;"></div></div>
+    <div class="fld"><label>Aplicar desde la mensualidad</label><input class="inp" type="month" id="cond_month" onchange="updateConditionEffectiveHint()"><div id="condEffectiveHint" style="font-size:.72rem;color:var(--muted);margin-top:4px;"></div></div>
     <div id="condHistoryList" style="margin-top:10px;"></div>
     <div class="modal-err" id="condErr"></div>
     <div class="btn-row"><button class="btn btn-primary" id="condSaveBtn" onclick="saveCondition()">Guardar nuevas condiciones</button><button class="btn btn-ghost" onclick="closeModal('condModal')">Cancelar</button></div>
@@ -1105,6 +1106,25 @@ function conditionEffectiveMonth(date){
 function permanentConditions(member){return(member?.conditions||[]).map((cond,index)=>({cond,index}))
   .filter(({cond})=>cond?.date&&!isLegacyExtraCondition(cond));}
 function conditionMonth(cond){return /^\d{4}-\d{2}$/.test(cond?.effectiveMonth||'')?cond.effectiveMonth:cond?.date?.slice(0,7)||'';}
+function validConditionMonth(key){return /^\d{4}-(0[1-9]|1[0-2])$/.test(key||'');}
+function conditionTimeline(member){
+  const byMonth=new Map();
+  for(const item of permanentConditions(member)){
+    const key=conditionMonth(item.cond),previous=byMonth.get(key);
+    if(!previous||(!previous.cond.effectiveMonth&&item.cond.effectiveMonth)||
+      (!!previous.cond.effectiveMonth===!!item.cond.effectiveMonth&&
+      (item.cond.date>previous.cond.date||item.cond.date===previous.cond.date&&item.index>previous.index)))
+      byMonth.set(key,item);
+  }
+  return [...byMonth.values()].sort((a,b)=>conditionMonth(b.cond).localeCompare(conditionMonth(a.cond)));
+}
+function legacyPayChangeForMonth(member,key){
+  const firstExtra=(member?.conditions||[]).filter(c=>c?.date&&isLegacyExtraCondition(c))
+    .map(c=>c.date).sort()[0];
+  if(!firstExtra)return null;
+  return permanentConditions(member).filter(({cond})=>!cond.effectiveMonth&&cond.date>firstExtra&&conditionMonth(cond)<=key)
+    .sort((a,b)=>a.cond.date.localeCompare(b.cond.date)||a.index-b.index).at(-1)?.cond||null;
+}
 function legacyConditionForMonth(member,key){
   const legacy=(member?.conditions||[]).map((cond,index)=>({cond,index}))
     .filter(({cond})=>cond?.date&&!cond.effectiveMonth);
@@ -1119,12 +1139,14 @@ function legacyConditionForMonth(member,key){
 function baseConditionForMonth(member,key){
   const applicable=permanentConditions(member).filter(({cond})=>cond.effectiveMonth&&conditionMonth(cond)<=key)
     .sort((a,b)=>conditionMonth(a.cond).localeCompare(conditionMonth(b.cond))||a.cond.date.localeCompare(b.cond.date)||a.index-b.index);
-  return applicable.at(-1)?.cond||legacyConditionForMonth(member,key)||{fijo:0,pct:0,modo:'fijoMasPct'};
+  return applicable.at(-1)?.cond||legacyPayChangeForMonth(member,key)||legacyConditionForMonth(member,key)||{fijo:0,pct:0,modo:'fijoMasPct'};
 }
 function displayConditionForMonth(member,key){
+  const calculated=baseConditionForMonth(member,key);
+  if(calculated.date&&!isLegacyExtraCondition(calculated))return calculated;
   const applicable=permanentConditions(member).filter(({cond})=>conditionMonth(cond)<=key)
     .sort((a,b)=>conditionMonth(a.cond).localeCompare(conditionMonth(b.cond))||a.cond.date.localeCompare(b.cond.date)||a.index-b.index);
-  return applicable.at(-1)?.cond||baseConditionForMonth(member,key);
+  return applicable.at(-1)?.cond||calculated;
 }
 function monthlyExtraFor(member,key){
   const saved=db.months?.[key]?.teamExtras?.[member?.id];
@@ -3847,6 +3869,8 @@ function openMemberModal(id=null){
   document.getElementById('mb_modo').value=cond.modo||'fijoMasPct';
   document.getElementById('mb_fijo').value=cond.fijo||'';
   document.getElementById('mb_pct').value=cond.pct||'';
+  const today=new Date();
+  document.getElementById('mb_effective_month').value=monthKey(today.getFullYear(),today.getMonth()+1);
   _mbRenderTramos(cond.tramos);
   _mbModoChange();
   document.getElementById('mb_desiredHours').value=t?.desiredHours||'';
@@ -3865,8 +3889,10 @@ function saveMember(){
   const pct=parseFloat(document.getElementById('mb_pct').value)||0;
   const desiredHours=parseFloat(document.getElementById('mb_desiredHours').value)||0;
   const showInDashboard=document.getElementById('mb_showInDashboard').checked;
+  const effectiveMonth=document.getElementById('mb_effective_month').value;
   if(!name){document.getElementById('memberErr').textContent='El nombre es obligatorio';return;}
   if(!roles.length){document.getElementById('memberErr').textContent='Selecciona al menos un rol';return;}
+  if(!validConditionMonth(effectiveMonth)){document.getElementById('memberErr').textContent='Selecciona una mensualidad válida';return;}
   let tramos=null;
   if(modo==='tramos'){
     tramos=_mbCollectTramos();
@@ -3875,7 +3901,7 @@ function saveMember(){
   const now=new Date();
   const today=`${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')}`;
   // Construeix l'objecte de condició segons el mode
-  const buildCond=(date=today)=>{const c={date,effectiveMonth:conditionEffectiveMonth(date),fijo,pct,modo};if(modo==='tramos')c.tramos=tramos;return c;};
+  const buildCond=()=>{const c={date:effectiveMonth+'-01',effectiveMonth,fijo,pct,modo};if(modo==='tramos')c.tramos=tramos;return c;};
   // Compara si la condició ha canviat respecte de l'última
   const condChanged=(last)=>{
     if(!last)return true;
@@ -3887,14 +3913,14 @@ function saveMember(){
     const t=db.team.find(x=>x.id===editMemberId);
     const last=displayConditionForMonth(t,monthKey(now.getFullYear(),now.getMonth()+1));
     const changed=condChanged(last);
-    if(changed&&hasAffectedRemesa(t.id,conditionEffectiveMonth(today))&&
+    if(changed&&hasAffectedRemesa(t.id,effectiveMonth)&&
       !confirm('Hay remesas registradas desde esa mensualidad. Se recalcularán las estimaciones; los pagos y estados guardados no cambiarán. ¿Continuar?'))return;
     t.name=name;t.color=color;t.active=active;t.roles=roles;t.desiredHours=desiredHours;t.showInDashboard=showInDashboard;
     if(changed){
       upsertPermanentCondition(t,buildCond());
     }
   } else {
-    db.team.push({id:uid(),name,roles,color,active,desiredHours,showInDashboard,createdAt:today,conditions:[buildCond(monthKey(now.getFullYear(),now.getMonth()+1)+'-01')]});
+    db.team.push({id:uid(),name,roles,color,active,desiredHours,showInDashboard,createdAt:today,conditions:[buildCond()]});
   }
   save();closeModal('memberModal');renderEquipo();toast('✓ Guardado');
 }
@@ -4067,7 +4093,7 @@ function openFicha(id){
   const t=db.team.find(x=>x.id===id);if(!t)return;
   document.getElementById('fichaModalTitle').textContent=t.name.toUpperCase();
   const currentCond=displayConditionForMonth(t,monthKey(nowD.getFullYear(),nowD.getMonth()+1));
-  const history=permanentConditions(t).sort((a,b)=>conditionMonth(b.cond).localeCompare(conditionMonth(a.cond))||b.cond.date.localeCompare(a.cond.date)||b.index-a.index);
+  const history=conditionTimeline(t);
   const mks=Object.keys(db.months).sort().reverse().slice(0,12);
   const payRows=mks.map(k=>{
     const ents=(db.months[k].entries||[]).filter(e=>e.trainerId===id);
@@ -4075,7 +4101,7 @@ function openFicha(id){
     const cond=getCondAt(t,k);
     const calc=_ftCalcCondicion(cond, bill);
     const[y,m]=k.split('-');
-    return{k,y,m,bill,total:calc.total,n:ents.length};
+    return{k,y,m,bill,condition:_ftCondValStr(cond,false),extra:calc.extras,total:calc.total,n:ents.length};
   }).filter(r=>r.n>0);
   const roles=getRoles(t);
   const roleBadges=roles.map(r=>{const rl=ALL_ROLES.find(x=>x.v===r);return`<span class="badge b-gy">${rl?.l||r}</span>`;}).join(' ');
@@ -4108,8 +4134,8 @@ function openFicha(id){
     </div>
     ${history.some(({cond})=>cond!==currentCond)?`<div class="ficha-sec"><div class="ficha-sec-title">Historial y programadas</div>${history.filter(({cond})=>cond!==currentCond).map(({cond,index})=>`<div class="cond-item"><div class="cond-date">Desde ${cond.date} · mensualidad ${conditionMonth(cond)}</div><div class="cond-val" style="color:var(--muted)">${_ftCondValStr(cond, false)} <button class="btn btn-ghost btn-sm" style="margin-left:8px" onclick="openCondModal(${index})">Corregir</button></div></div>`).join('')}</div>`:''}
     ${payRows.length?`<div class="ficha-sec"><div class="ficha-sec-title">Pagos (últimos 12 meses)</div>
-      <table><thead><tr><th>Mes</th><th>Clientes</th><th>Facturación</th><th>A pagar</th></tr></thead>
-      <tbody>${payRows.map(r=>`<tr><td style="font-weight:600">${MES[parseInt(r.m)-1].slice(0,3)} ${r.y}</td><td class="mono">${r.n}</td><td class="mono">${fmt(r.bill)}</td><td class="mono yl">${fmt(r.total)}</td></tr>`).join('')}</tbody></table>
+      <div class="tbl-wrap"><table><thead><tr><th>Mes</th><th>Clientes</th><th>Facturación</th><th>Condición</th><th>Extra</th><th>A pagar</th></tr></thead>
+      <tbody>${payRows.map(r=>`<tr><td style="font-weight:600">${MES[parseInt(r.m)-1].slice(0,3)} ${r.y}</td><td class="mono">${r.n}</td><td class="mono">${fmt(r.bill)}</td><td class="mono">${r.condition}</td><td class="mono">${r.extra?fmt(r.extra):'—'}</td><td class="mono yl">${fmt(r.total)}</td></tr>`).join('')}</tbody></table></div>
     </div>`:''}
     ${filesSection}
   `;
@@ -4479,13 +4505,13 @@ function openCondModal(index=null){
   document.getElementById('cond_fijo').value=cond.fijo||'';
   document.getElementById('cond_pct').value=cond.pct||'';
   const today=new Date();
-  document.getElementById('cond_date').value=condEditIndex==null
-    ?`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`:cond.date;
+  document.getElementById('cond_month').value=condEditIndex==null
+    ?monthKey(today.getFullYear(),today.getMonth()+1):conditionMonth(cond);
   document.getElementById('condModalTitle').textContent=condEditIndex==null?'MODIFICAR CONDICIONES':'CORREGIR CONDICIÓN';
   document.getElementById('condSaveBtn').textContent=condEditIndex==null?'Guardar nuevas condiciones':'Guardar corrección';
   document.getElementById('condCurrentSummary').innerHTML=`<strong>Condiciones actuales</strong><div class="cond-item"><div class="cond-date">${current.date?`Desde ${esc(current.date)} · ${conditionMonth(current)}`:'Sin fecha'}</div><div class="cond-val">${_ftCondValStr(current,true)}</div></div>`;
-  const history=permanentConditions(t).sort((a,b)=>conditionMonth(b.cond).localeCompare(conditionMonth(a.cond))||b.cond.date.localeCompare(a.cond.date)||b.index-a.index);
-  document.getElementById('condHistoryList').innerHTML=history.length?`<div style="font-size:.72rem;color:var(--muted);margin-bottom:5px">Historial y programadas</div>${history.map(({cond:c,index:i})=>`<div class="cond-item" style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span><span class="cond-date">${esc(c.date)} · ${conditionMonth(c)}</span><span class="cond-val">${_ftCondValStr(c,false)}</span></span><button class="btn btn-ghost btn-sm" onclick="openCondModal(${i})">Corregir</button></div>`).join('')}`:'';
+  const history=conditionTimeline(t);
+  document.getElementById('condHistoryList').innerHTML=history.length?`<div style="font-size:.72rem;color:var(--muted);margin-bottom:5px">Condiciones por mensualidad</div>${history.map(({cond:c,index:i})=>`<div class="cond-item" style="display:flex;justify-content:space-between;gap:8px;align-items:center"><span><span class="cond-date">${conditionMonth(c)}</span><span class="cond-val">${_ftCondValStr(c,false)}</span></span><button class="btn btn-ghost btn-sm" onclick="openCondModal(${i})">Corregir</button></div>`).join('')}`:'';
   document.getElementById('condErr').textContent='';
   _condRenderTramos(cond.tramos);
   _condModoChange();
@@ -4493,11 +4519,11 @@ function openCondModal(index=null){
   document.getElementById('condModal').classList.remove('hidden');
 }
 function updateConditionEffectiveHint(){
-  const key=conditionEffectiveMonth(document.getElementById('cond_date')?.value);
+  const key=document.getElementById('cond_month')?.value;
   const hint=document.getElementById('condEffectiveHint');if(!hint)return;
-  if(!key){hint.textContent='Selecciona una fecha válida';return;}
+  if(!validConditionMonth(key)){hint.textContent='Selecciona una mensualidad válida';return;}
   const [year,month]=key.split('-').map(Number);
-  hint.textContent=`Se aplicará desde ${mLabel(year,month)} en Remesas`;
+  hint.textContent=`Se aplicará desde ${mLabel(year,month)} en Remesas, sin prorrateo diario`;
 }
 // Actualitza la label i el help text segons el mode escollit
 function _condModoChange(){
@@ -4552,10 +4578,12 @@ function _condCollectTramos(){
 }
 function upsertPermanentCondition(member,cond,editIndex=null){
   member.conditions=member.conditions||[];
+  const sameMonth=permanentConditions(member).filter(item=>item.cond.effectiveMonth===cond.effectiveMonth).at(-1)?.index;
   const exact=permanentConditions(member).filter(item=>item.cond.date===cond.date).at(-1)?.index;
-  const index=editIndex==null?exact:editIndex;
+  const index=editIndex==null?(sameMonth??exact):editIndex;
   if(index==null){member.conditions.push(cond);return member.conditions.length-1;}
-  member.conditions[index]={...member.conditions[index],...cond};
+  const date=editIndex==null&&sameMonth!=null?member.conditions[index].date:cond.date;
+  member.conditions[index]={...member.conditions[index],...cond,date};
   if(cond.modo!=='tramos')delete member.conditions[index].tramos;
   return index;
 }
@@ -4569,12 +4597,15 @@ function saveCondition(){
   const pctRaw=document.getElementById('cond_pct').value.trim();
   const fijo=fijoRaw===''?0:Number(fijoRaw);
   const pct=pctRaw===''?0:Number(pctRaw);
-  const date=document.getElementById('cond_date').value;
-  const effectiveMonth=conditionEffectiveMonth(date);
-  if(!effectiveMonth){document.getElementById('condErr').textContent='Introduce una fecha válida';return;}
+  const effectiveMonth=document.getElementById('cond_month').value;
+  if(!validConditionMonth(effectiveMonth)){document.getElementById('condErr').textContent='Selecciona una mensualidad válida';return;}
   if(!Number.isFinite(fijo)||!Number.isFinite(pct)||fijo<0||pct<0||pct>100){document.getElementById('condErr').textContent='Revisa el fijo y el porcentaje';return;}
   const t=db.team.find(x=>x.id===condMemberId);if(!t)return;
   if(condEditIndex!=null&&(!t.conditions?.[condEditIndex]||isLegacyExtraCondition(t.conditions[condEditIndex]))){document.getElementById('condErr').textContent='Condición no disponible';return;}
+  const original=condEditIndex==null?null:t.conditions[condEditIndex];
+  const date=original&&conditionMonth(original)===effectiveMonth?original.date:effectiveMonth+'-01';
+  const monthConflict=permanentConditions(t).find(item=>item.index!==condEditIndex&&item.cond.effectiveMonth===effectiveMonth);
+  if(condEditIndex!=null&&monthConflict){document.getElementById('condErr').textContent='Ya hay condiciones para ese mes; corrige esa fila';return;}
   const duplicate=permanentConditions(t).find(item=>item.cond.date===date&&item.index!==condEditIndex);
   if(condEditIndex!=null&&duplicate&&t.conditions[condEditIndex].date!==date){document.getElementById('condErr').textContent='Ya existe una condición en esa fecha';return;}
   const cond={date,effectiveMonth,fijo,pct,modo};
@@ -4583,7 +4614,7 @@ function saveCondition(){
     if(!tramos.length){document.getElementById('condErr').textContent='Añade al menos un tramo con %';return;}
     cond.tramos=tramos;
   }
-  const previous=condEditIndex==null?duplicate?.cond:t.conditions[condEditIndex];
+  const previous=condEditIndex==null?(monthConflict?.cond||duplicate?.cond):original;
   const from=previous&&conditionMonth(previous)<effectiveMonth?conditionMonth(previous):effectiveMonth;
   if(hasAffectedRemesa(t.id,from)&&!confirm('Hay remesas registradas desde esa mensualidad. Se recalcularán las estimaciones; los pagos y estados guardados no cambiarán. ¿Continuar?'))return;
   upsertPermanentCondition(t,cond,condEditIndex);
