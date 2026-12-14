@@ -64,13 +64,14 @@ test('las mensualidades antiguas conservan su cálculo y los extras no se arrast
   const db={months:{'2026-06':{entries:[]},'2026-07':{entries:[]},'2026-08':{entries:[]},'2026-11':{entries:[]}}};
   const ctx=scope(getters+calculator,{db,monthKey});
   assert.equal(ctx._ftCalcCondicion(ctx.getCondForMonth(member,'2026-06'),4050.25).total,2093.5675);
+  assert.equal(ctx.payConditionMonth(member,member.conditions[1]),'2026-07');
   assert.equal(ctx.getCondForMonth(member,'2026-07').extras,-39.65);
   assert.equal(ctx.getCondForMonth(member,'2026-08').extras,-39.65);
   assert.equal(ctx.getCondForMonth(member,'2026-11').extras,100);
   assert.equal(ctx.getCondForMonth(member,'2026-12').extras,0);
 });
 
-test('los intentos de Famis al 50 % prevalecen sobre los extras antiguos del 40 %',()=>{
+test('los intentos de Famis del 13 de diciembre empiezan en enero y no alteran diciembre',()=>{
   const member={id:'famis',conditions:[
     {date:'2026-02-21',fijo:0,pct:40},
     {date:'2026-03-03',fijo:0,pct:40,extras:0},
@@ -78,18 +79,39 @@ test('los intentos de Famis al 50 % prevalecen sobre los extras antiguos del 40 
     {date:'2026-12-13',fijo:0,pct:50,modo:'fijoMasPct'},
     {date:'2026-12-13',fijo:0,pct:50,modo:'fijoMasPct'},
     {date:'2027-01-01',fijo:0,pct:40,extras:50.35},
-    {date:'2027-01-01',fijo:0,pct:50,modo:'fijoMasPct'}
+    {date:'2027-01-01',effectiveMonth:'2027-01',fijo:0,pct:50,modo:'fijoMasPct'}
   ]};
   const db={months:{'2026-11':{entries:[]},'2026-12':{entries:[]},'2027-01':{entries:[]}}};
   const ctx=scope(getters+calculator,{db,monthKey});
   assert.equal(ctx.getCondForMonth(member,'2026-11').pct,40);
-  assert.equal(ctx.getCondForMonth(member,'2026-12').pct,50);
+  assert.equal(ctx.getCondForMonth(member,'2026-12').pct,40);
   assert.equal(ctx.getCondForMonth(member,'2027-01').pct,50);
   assert.equal(ctx.getCondForMonth(member,'2027-02').pct,50);
-  assert.equal(Math.round(ctx._ftCalcCondicion(ctx.getCondForMonth(member,'2026-12'),6053.5).total*100),311889);
+  const beforeExplicitJanuary={...member,conditions:member.conditions.slice(0,-1)};
+  assert.equal(ctx.getCondForMonth(beforeExplicitJanuary,'2026-12').pct,40);
+  assert.equal(ctx.getCondForMonth(beforeExplicitJanuary,'2027-01').pct,50);
+  assert.equal(Math.round(ctx._ftCalcCondicion(ctx.getCondForMonth(member,'2026-12'),6053.5).total*100),251354);
   assert.equal(Math.round(ctx._ftCalcCondicion(ctx.getCondForMonth(member,'2027-01'),5145).total*100),262285);
-  assert.equal(ctx.conditionTimeline(member).length,3);
+  assert.equal(ctx.conditionTimeline(member).length,2);
   assert.equal(member.conditions.length,7);
+});
+
+test('al cambiar condiciones a mitad de diciembre se propone enero de forma explícita',()=>{
+  const member={id:'famis',conditions:[{date:'2026-02-21',fijo:0,pct:40}]};
+  const fields=Object.fromEntries(['cond_modo','cond_fijo','cond_pct','cond_month'].map(id=>[id,{value:''}]));
+  Object.assign(fields,{condModalTitle:{textContent:''},condSaveBtn:{textContent:''},
+    condCurrentSummary:{innerHTML:''},condHistoryList:{innerHTML:''},condErr:{textContent:''},
+    condEffectiveHint:{textContent:''},condModal:{classList:{remove(){}}}});
+  class FixedDate extends Date{constructor(...args){super(...(args.length?args:['2026-12-14T12:00:00']))}}
+  const ctx=scope(getters+slice('function openCondModal','// Actualitza la label'),{
+    db:{team:[member],months:{}},monthKey,Date:FixedDate,nowD:new FixedDate(),condMemberId:'famis',condEditIndex:null,
+    document:{getElementById:id=>fields[id]},_condRenderTramos:()=>{},_condModoChange:()=>{},
+    _ftCondValStr:()=> '40%',esc:v=>String(v),mLabel:()=> 'Enero 2027'
+  });
+  ctx.openCondModal();
+  assert.equal(fields.cond_month.value,'2027-01');
+  assert.match(fields.condEffectiveHint.textContent,/Enero 2027/);
+  assert.equal(ctx.getCondForMonth(member,'2026-12').pct,40);
 });
 
 test('un extra nuevo no añade condiciones y conserva los apuntes antiguos',()=>{
@@ -172,6 +194,47 @@ test('elegir diciembre aplica el porcentaje en diciembre y enero sin alterar ext
   assert.equal(JSON.stringify(db.months),originalMonths);
   assert.equal(warnings,2);
   assert.equal(saves,2);
+});
+
+test('quitar intentos de enero es reversible y no borra apuntes de extras ni remesas',()=>{
+  const member={id:'famis',conditions:[
+    {date:'2026-02-21',fijo:0,pct:40},
+    {date:'2026-12-01',fijo:0,pct:40,extras:92.14},
+    {date:'2026-12-13',fijo:0,pct:50},
+    {date:'2026-12-13',fijo:0,pct:50},
+    {date:'2027-01-01',fijo:0,pct:40,extras:50.35},
+    {date:'2027-01-01',effectiveMonth:'2027-01',fijo:0,pct:50}
+  ]};
+  const db={team:[member],months:{
+    '2026-12':{entries:[{id:'d',trainerId:'famis',price:1000,paid:'pagado'}]},
+    '2027-01':{entries:[{id:'j',trainerId:'famis',price:1000,paid:'pendiente'}]}
+  }};
+  const months=JSON.stringify(db.months),decExtra=JSON.stringify(member.conditions[1]),janExtra=JSON.stringify(member.conditions[4]);
+  let saves=0;
+  const ctx=scope(getters+slice('function upsertPermanentCondition','// ─── Helper centralitzat'),{
+    db,monthKey,condMemberId:'famis',curKey:()=> '2027-01',
+    document:{getElementById:id=>id==='condModal'?{classList:{contains:()=>true}}:null},
+    renderEquipo:()=>{},openFicha:()=>{},renderPayTableGeneric:()=>{},confirm:()=>true,
+    save:()=>{saves++},toast:()=>{}
+  });
+  assert.equal(ctx.getCondForMonth(member,'2026-12').pct,40);
+  assert.equal(ctx.getCondForMonth(member,'2027-01').pct,50);
+  ctx.removeConditionAttempt(2);
+  assert.equal(member.conditions[2].disabled,true);
+  assert.equal(ctx.getCondForMonth(member,'2027-01').pct,50);
+  ctx.restoreConditionAttempt(2);
+  assert.equal(member.conditions[2].disabled,undefined);
+  ctx.removeConditionMonth('2027-01');
+  assert.equal(ctx.getCondForMonth(member,'2027-01').pct,40);
+  assert.equal(ctx.getCondForMonth(member,'2027-01').extras,50.35);
+  assert.equal(ctx.getCondForMonth(member,'2026-12').pct,40);
+  assert.equal(member.conditions[0].disabled,undefined);
+  ctx.restoreConditionAttempt(5);
+  assert.equal(ctx.getCondForMonth(member,'2027-01').pct,50);
+  assert.equal(JSON.stringify(member.conditions[1]),decExtra);
+  assert.equal(JSON.stringify(member.conditions[4]),janExtra);
+  assert.equal(JSON.stringify(db.months),months);
+  assert.equal(saves,4);
 });
 
 test('Remesas, ficha y Mi Panel muestran el mismo total con el extra del mes',()=>{
