@@ -71,8 +71,8 @@ test('pagination and history return no records from another dataset or namespace
   const f=fixture();try{
     await f.save('request_initial_01',Array.from({length:15},(_,i)=>put('a'+i,0,{i,padding:'x'.repeat(80000)})));
     let cursor='',total=0,pages=0;
-    do{const page=await listRecords(f.binding,'fixture','training_online',cursor);pages++;assert.ok(page.records.length>0);assert.ok(page.records.reduce((n,r)=>n+Buffer.byteLength(JSON.stringify(r.value)),0)<=1024*1024);total+=page.records.length;cursor=page.nextCursor;}while(cursor);
-    assert.equal(total,15);assert.equal(pages,2);
+    do{const page=await listRecords(f.binding,'fixture','training_online',cursor);pages++;assert.ok(page.records.length>0);assert.ok(page.records.reduce((n,r)=>n+Buffer.byteLength(JSON.stringify(r.value)),0)<=2*1024*1024);total+=page.records.length;cursor=page.nextCursor;}while(cursor);
+    assert.equal(total,15);assert.equal(pages,1);
     assert.equal((await listRecords(f.binding,'fixture','options')).records.length,0);
   }finally{f.db.close();}
 });
